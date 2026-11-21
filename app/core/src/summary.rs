@@ -4,6 +4,7 @@
 //! Provider-agnostic: it speaks the OpenAI-compatible chat API, so OpenRouter, a local server (Ollama, LM Studio) or any
 //! other compatible endpoint is a base URL and a model name in the settings. Nothing here is specific to one company.
 //! Privacy: only the end of the transcript is sent, size-capped, after `redact` has removed anything that looks secret.
+use crate::tasks::NewTask;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,6 +25,23 @@ pub struct Summary {
     pub next: String,
     /// "high", "normal" or "low".
     pub priority: String,
+    /// To-dos this session leaves the owner, with a priority (the task list adds them).
+    #[serde(default)]
+    pub tasks_new: Vec<NewTask>,
+    /// Codes of the project's open tasks this session finished (the task list closes them).
+    #[serde(default)]
+    pub tasks_done: Vec<String>,
+}
+
+/// What the model says about a whole project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Brief {
+    /// Where the project stands, two or three sentences.
+    pub summary: String,
+    #[serde(default)]
+    pub tasks_new: Vec<NewTask>,
+    #[serde(default)]
+    pub tasks_done: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,25 +202,53 @@ Read the transcript excerpt (OWNER = the person, AGENT = the coding agent, TOOL 
 \"left\": what is still left to do, at most 1 sentence, or \"\" if nothing, \
 \"needs\": what the agent needs from the owner right now (an approval, an answer, a review, a fix), at most 1 sentence, or \"\" if nothing, \
 \"next\": the single next step, at most 1 sentence, \
-\"priority\": \"high\" if the owner is blocking progress or something failed, \"low\" if it is finished or idle, otherwise \"normal\"}. \
+\"priority\": \"high\" if the owner is blocking progress or something failed, \"low\" if it is finished or idle, otherwise \"normal\", \
+\"tasks_new\": to-dos this session leaves the OWNER that are not already among the open tasks (review a PR, answer a question, \
+run a migration, test a feature, decide something), at most 3, each {\"title\": an imperative of at most 10 words, \"priority\": \
+\"critical\" if something is broken or blocked, \"high\" if it blocks progress, \"low\" if it can wait, otherwise \"normal\"}, or [], \
+\"tasks_done\": the codes (like \"T2\") of open tasks this session clearly finished, or []}. \
 Plain words, no markdown, no file contents, never repeat secrets.";
 
-/// Asks the endpoint for a summary of `excerpt`. `state` and `project` give the model the context the files already know.
-pub fn summarize(
+/// Checks the endpoint and key with the smallest request: it answers, or says why not.
+pub fn check(ep: &Endpoint, key: &str) -> Result<(), String> {
+    let body = json!({
+        "model": ep.model,
+        "max_tokens": 1,
+        "messages": [{ "role": "user", "content": "ok" }]
+    });
+    let url = format!("{}/chat/completions", ep.base_url.trim_end_matches('/'));
+    ureq::post(&url)
+        .set("Authorization", &format!("Bearer {key}"))
+        .set("Content-Type", "application/json")
+        .set("X-Title", "Overview")
+        .timeout(std::time::Duration::from_secs(30))
+        .send_json(body)
+        .map(|_| ())
+        .map_err(|e| match e {
+            ureq::Error::Status(code, r) => format!(
+                "HTTP {code}: {}",
+                crate::model::clip(&r.into_string().unwrap_or_default(), 200)
+            ),
+            other => other.to_string(),
+        })
+}
+
+/// One chat request to the endpoint, answered as JSON; returns the answer's text.
+fn chat(
     ep: &Endpoint,
     key: &str,
-    project: &str,
-    state: &str,
-    excerpt: &str,
-) -> Result<Summary, String> {
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+) -> Result<String, String> {
     let body = json!({
         "model": ep.model,
         "temperature": 0.2,
-        "max_tokens": 500,
+        "max_tokens": max_tokens,
         "response_format": { "type": "json_object" },
         "messages": [
-            { "role": "system", "content": SYSTEM },
-            { "role": "user", "content": format!("Project: {project}\nCurrent state: {state}\n\nTranscript excerpt:\n{excerpt}") }
+            { "role": "system", "content": system },
+            { "role": "user", "content": user }
         ]
     });
     let url = format!("{}/chat/completions", ep.base_url.trim_end_matches('/'));
@@ -220,18 +266,135 @@ pub fn summarize(
             other => other.to_string(),
         })?;
     let v: Value = resp.into_json().map_err(|e| e.to_string())?;
-    let content = v["choices"][0]["message"]["content"]
+    v["choices"][0]["message"]["content"]
         .as_str()
-        .ok_or("no answer in the response")?;
-    parse(content)
+        .map(str::to_string)
+        .ok_or_else(|| "no answer in the response".into())
+}
+
+/// Asks the endpoint for a summary of `excerpt`. `state` and `project` give the model the context the files already know.
+pub fn summarize(
+    ep: &Endpoint,
+    key: &str,
+    project: &str,
+    state: &str,
+    excerpt: &str,
+    open_tasks: &[(String, String)],
+) -> Result<Summary, String> {
+    let user = format!(
+        "Project: {project}\nCurrent state: {state}\n\nOpen tasks:\n{}\n\nTranscript excerpt:\n{excerpt}",
+        task_lines(open_tasks)
+    );
+    parse(&chat(ep, key, SYSTEM, &user, 500)?)
+}
+
+fn task_lines(open: &[(String, String)]) -> String {
+    if open.is_empty() {
+        return "(none)".into();
+    }
+    open.iter()
+        .map(|(code, title)| format!("{code}: {title}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const PROJECT: &str = "You keep a software project's owner up to date. You get what each coding-agent session in the \
+project did (summaries, the end of a transcript, or its terminal screen), the owner's open tasks with their codes, and \
+tasks the project already had (done, or turned down by the owner). Answer with JSON only: \
+{\"summary\": where the project stands now, 2 or 3 short sentences in plain words: what got done, what is in progress, \
+what is waiting on the owner, \
+\"tasks_new\": to-dos for the OWNER that are new: never one that repeats or rephrases an open task or a task it already \
+had, and only what the sessions clearly leave to be done; fewer is better, at most 5, each {\"title\": an imperative of at most \
+10 words, \"priority\": \"critical\", \"high\", \"normal\" or \"low\"}, or [], \
+\"tasks_done\": codes of open tasks the sessions clearly finished, or []}. Never repeat secrets.";
+
+/// Asks the endpoint where a project stands and which tasks to add or close. `context` is already redacted text.
+pub fn project_brief(
+    ep: &Endpoint,
+    key: &str,
+    project: &str,
+    context: &str,
+    open_tasks: &[(String, String)],
+    known: &[String],
+) -> Result<Brief, String> {
+    let had = if known.is_empty() {
+        "(none)".to_string()
+    } else {
+        known.join("\n")
+    };
+    let user = format!(
+        "Project: {project}\n\n{context}\n\nOpen tasks:\n{}\n\nAlready had (do not propose again):\n{had}",
+        task_lines(open_tasks)
+    );
+    brief_of(&chat(ep, key, PROJECT, &user, 600)?)
+}
+
+fn json_of(content: &str) -> Result<Value, String> {
+    let start = content.find('{').ok_or("no JSON in the answer")?;
+    let end = content.rfind('}').ok_or("no JSON in the answer")?;
+    serde_json::from_str(&content[start..=end]).map_err(|e| format!("bad JSON: {e}"))
+}
+
+/// The tasks in an answer: objects with a title and a priority, or plain strings, at most `n`.
+fn new_tasks(v: &Value, n: usize) -> Vec<NewTask> {
+    v.as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|t| match t {
+                    Value::String(s) => Some(NewTask {
+                        title: s.clone(),
+                        priority: "normal".into(),
+                    }),
+                    Value::Object(_) => t["title"].as_str().map(|title| NewTask {
+                        title: title.into(),
+                        priority: crate::tasks::priority_of(
+                            t["priority"].as_str().unwrap_or("normal"),
+                        ),
+                    }),
+                    _ => None,
+                })
+                .map(|t| NewTask {
+                    title: crate::model::clip(&t.title, 120),
+                    ..t
+                })
+                .filter(|t| !t.title.is_empty())
+                .take(n)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn codes(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|c| {
+            c.iter()
+                .filter_map(|x| x.as_str())
+                .map(|x| x.trim().to_uppercase())
+                .take(20)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn brief_of(content: &str) -> Result<Brief, String> {
+    let v = json_of(content)?;
+    let summary = v["summary"]
+        .as_str()
+        .map(|s| crate::model::clip(s, 500))
+        .unwrap_or_default();
+    if summary.is_empty() {
+        return Err("the answer has no summary".into());
+    }
+    Ok(Brief {
+        summary,
+        tasks_new: new_tasks(&v["tasks_new"], 5),
+        tasks_done: codes(&v["tasks_done"]),
+    })
 }
 
 /// Reads the model's answer: tolerant of code fences and extra text around the JSON, strict about the fields.
 pub fn parse(content: &str) -> Result<Summary, String> {
-    let start = content.find('{').ok_or("no JSON in the answer")?;
-    let end = content.rfind('}').ok_or("no JSON in the answer")?;
-    let v: Value =
-        serde_json::from_str(&content[start..=end]).map_err(|e| format!("bad JSON: {e}"))?;
+    let v = json_of(content)?;
     let f = |k: &str| {
         v[k].as_str()
             .map(|s| crate::model::clip(s, 300))
@@ -249,6 +412,8 @@ pub fn parse(content: &str) -> Result<Summary, String> {
             _ => "normal",
         }
         .into(),
+        tasks_new: new_tasks(&v["tasks_new"], 3),
+        tasks_done: codes(&v["tasks_done"]),
     };
     if s.title.is_empty() {
         return Err("the answer has no title".into());
@@ -258,6 +423,61 @@ pub fn parse(content: &str) -> Result<Summary, String> {
 
 /// The API key from the OS keychain (macOS: `security`, Linux: `secret-tool`). Never logged, never written to disk.
 pub fn key_from_keychain(account: &str) -> Option<String> {
+    keychain_lookup(account)
+}
+
+/// Stores the API key in the OS keychain. On Linux the secret goes through stdin, never the command line.
+pub fn key_to_keychain(account: &str, key: &str) -> Result<(), String> {
+    use std::io::Write;
+    let out = if cfg!(target_os = "macos") {
+        // `security` takes the password as an argument; -U updates an existing item
+        crate::procs::program("security")
+            .args([
+                "add-generic-password",
+                "-U",
+                "-s",
+                "overview",
+                "-a",
+                account,
+                "-w",
+                key,
+            ])
+            .output()
+            .map_err(|e| e.to_string())?
+    } else {
+        let mut child = crate::procs::program("secret-tool")
+            .args([
+                "store",
+                "--label=Overview",
+                "service",
+                "overview",
+                "account",
+                account,
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("secret-tool: {e}"))?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(key.as_bytes())
+            .map_err(|e| e.to_string())?;
+        child.wait_with_output().map_err(|e| e.to_string())?
+    };
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(crate::model::clip(
+            &String::from_utf8_lossy(&out.stderr),
+            160,
+        ))
+    }
+}
+
+fn keychain_lookup(account: &str) -> Option<String> {
     let out = if cfg!(target_os = "macos") {
         crate::procs::program("security")
             .args([
@@ -287,6 +507,38 @@ pub fn key_from_keychain(account: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_project_answer_is_a_summary_and_its_tasks() {
+        let b = brief_of("```json\n{\"summary\": \"Sync is fixed.\", \"tasks_new\": [{\"title\": \"Ship it\", \"priority\": \"HIGH\"}, \"Tell Max\", 2, {\"priority\": \"low\"}], \"tasks_done\": [\"t1\", 3]}\n```").unwrap();
+        assert_eq!(b.summary, "Sync is fixed.");
+        assert_eq!(
+            b.tasks_new
+                .iter()
+                .map(|t| (t.title.as_str(), t.priority.as_str()))
+                .collect::<Vec<_>>(),
+            [("Ship it", "high"), ("Tell Max", "normal")]
+        );
+        assert_eq!(b.tasks_done, ["T1"]);
+        assert!(brief_of("{\"tasks_new\": []}").is_err());
+    }
+    #[test]
+    fn the_answer_brings_its_tasks_and_older_answers_have_none() {
+        let s = parse(r#"{"title":"Fix sync","done":"d","left":"","needs":"","next":"n","priority":"normal","tasks_new":[{"title":"Review the PR","priority":"critical"},"",{"title":"Run the migration"},{"title":"Tell Max"},{"title":"Too many"}],"tasks_done":["T2"]}"#).unwrap();
+        assert_eq!(
+            s.tasks_new
+                .iter()
+                .map(|t| (t.title.as_str(), t.priority.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("Review the PR", "critical"),
+                ("Run the migration", "normal"),
+                ("Tell Max", "normal")
+            ]
+        );
+        assert_eq!(s.tasks_done, ["T2"]);
+        let old: Summary = serde_json::from_str(r#"{"title":"t","done":"","left":"","needs":"","next":"","priority":"low","tasks":["x"]}"#).unwrap();
+        assert!(old.tasks_new.is_empty() && old.tasks_done.is_empty());
+    }
     #[test]
     fn secrets_never_leave() {
         let t = redact("OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwx and ghp_abcdefghijklmnopqrstuvwxyz0123 then postgres://me:hunter2@db:5432/x and Bearer abcdefghijklmnopqrstuv");
