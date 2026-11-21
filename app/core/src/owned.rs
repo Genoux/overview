@@ -1,0 +1,475 @@
+//! Overview's own sessions. Each one is a folder under the app's `sessions/` folder: `meta.json` (what was started,
+//! where, and which agent transcript it writes) and the holder's `exit`; its socket is `hold::socket`.
+//! Overview lists only these: it knows every transcript because it started every agent.
+use crate::hold;
+use crate::machines::{self, cd_target, sh_quote, LOCAL};
+use crate::model::{Session, State};
+use crate::sources;
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+/// What a session runs besides the agents: the owner's own shell.
+pub const TERMINAL: &str = "terminal";
+
+/// A folder the owner works in, on this computer or on one of their ssh machines.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    /// `machines::LOCAL`, or an ssh destination.
+    pub machine: String,
+    /// The folder, absolute, on that machine.
+    pub path: String,
+}
+
+fn local() -> String {
+    LOCAL.into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Meta {
+    pub id: String,
+    /// `TERMINAL`, or one of `machines::AGENTS`.
+    pub agent: String,
+    /// The project's folder, on its machine.
+    pub cwd: String,
+    #[serde(default = "local")]
+    pub machine: String,
+    /// The project's id.
+    #[serde(default)]
+    pub project: String,
+    /// Unix time the session was first started.
+    pub started: u64,
+    /// The agent's own session id, which resume needs: Overview's id for Claude Code (it is passed at start);
+    /// for Codex, read from its transcript once it has one.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub transcript: Option<String>,
+}
+
+/// A session with what is known about it right now.
+#[derive(Debug, Clone)]
+pub struct Owned {
+    pub meta: Meta,
+    /// The holder serves its socket: the agent's terminal can be opened.
+    pub live: bool,
+    /// What the transcript says, once the agent has written one.
+    pub session: Option<Session>,
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// A random version-4 UUID: Claude Code requires one for `--session-id`.
+pub fn new_id() -> std::io::Result<String> {
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    ))
+}
+
+/// Only Overview's own ids name a folder: never a path from the page.
+fn valid_id(id: &str) -> bool {
+    id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+fn dir_of(root: &Path, id: &str) -> Result<PathBuf, String> {
+    if valid_id(id) {
+        Ok(root.join(id))
+    } else {
+        Err(format!("not a session id: {id}"))
+    }
+}
+
+fn load(dir: &Path) -> Option<Meta> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).ok()?).ok()
+}
+fn save(dir: &Path, m: &Meta) -> Result<(), String> {
+    std::fs::write(
+        dir.join("meta.json"),
+        serde_json::to_string_pretty(m).unwrap(),
+    )
+    .map_err(|e| e.to_string())
+}
+fn is_live(dir: &Path) -> bool {
+    hold::socket(dir).exists() && !hold::exit_file(dir).exists()
+}
+
+/// The agent's own command line: a new session, or the agent's own resume when it has something to resume.
+/// Empty for `TERMINAL`: the owner's shell.
+fn agent_line(m: &Meta, resume: bool) -> Result<Vec<String>, String> {
+    let words = |w: &[&str]| w.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    // a remote transcript is never read, so a remote resume assumes there is one
+    let has_transcript = m.transcript.is_some() || m.machine != LOCAL;
+    Ok(match (m.agent.as_str(), m.agent_id.as_deref()) {
+        (TERMINAL, _) => vec![],
+        ("claude", Some(id)) if resume && has_transcript => words(&["claude", "--resume", id]),
+        ("claude", _) => words(&["claude", "--session-id", &m.id]),
+        ("codex", Some(id)) if resume => words(&["codex", "resume", id]),
+        (a, _) if machines::AGENTS.contains(&a) => words(&[a]),
+        (other, _) => return Err(format!("unsupported agent: {other}")),
+    })
+}
+
+/// The command line the holder runs. On this computer, the agent itself (or the owner's login shell). On an ssh
+/// machine, `ssh -t` into the project's folder, where the owner's login shell (which sets their PATH) runs the agent.
+pub fn argv(m: &Meta, resume: bool) -> Result<Vec<String>, String> {
+    let line = agent_line(m, resume)?;
+    if m.machine == LOCAL {
+        if line.is_empty() {
+            let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty());
+            return Ok(vec![shell.unwrap_or_else(|| "/bin/sh".into()), "-l".into()]);
+        }
+        return Ok(line);
+    }
+    if !machines::valid_alias(&m.machine) {
+        return Err(format!("not an ssh destination: {}", m.machine));
+    }
+    let shell = if line.is_empty() {
+        "exec \"${SHELL:-sh}\" -l".to_string()
+    } else {
+        let quoted: Vec<String> = line.iter().map(|w| sh_quote(w)).collect();
+        format!(
+            "exec \"${{SHELL:-sh}}\" -lic {}",
+            sh_quote(&format!("exec {}", quoted.join(" ")))
+        )
+    };
+    let remote = format!("cd {} && {shell}", cd_target(&m.cwd));
+    Ok([
+        "ssh",
+        "-t",
+        "-o",
+        "ServerAliveInterval=15",
+        "--",
+        &m.machine,
+        &remote,
+    ]
+    .map(String::from)
+    .to_vec())
+}
+
+/// How the app starts a holder: its own executable in holder mode, with a PATH for finding the agent.
+pub struct Launcher {
+    pub exe: PathBuf,
+    pub path: Option<String>,
+}
+
+impl Launcher {
+    fn spawn(&self, dir: &Path, m: &Meta, resume: bool) -> Result<(), String> {
+        let line = argv(m, resume)?;
+        // the holder runs here; an ssh session's own folder is on the other machine
+        let here = if m.machine == LOCAL {
+            PathBuf::from(&m.cwd)
+        } else {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| "/".into())
+        };
+        let _ = std::fs::remove_file(hold::exit_file(dir));
+        let _ = std::fs::remove_file(hold::socket(dir));
+        let mut cmd = crate::procs::program(&self.exe.to_string_lossy());
+        cmd.arg("--hold")
+            .arg(dir)
+            .arg(&here)
+            .arg("--")
+            .args(&line)
+            .current_dir(&here)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // its own process group: closing the terminal the app was started from does not end the sessions
+            .process_group(0);
+        if let Some(p) = &self.path {
+            cmd.env("PATH", p);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("could not start the session: {e}"))?;
+        // reap the holder when it ends, so it does not linger as a zombie while the app runs
+        std::thread::spawn(move || child.wait());
+        // the page shows the session as soon as this returns: wait until the holder serves it (or gave up)
+        for _ in 0..250 {
+            if let Ok(why) = std::fs::read_to_string(hold::exit_file(dir)) {
+                // an agent that ran and quit at once still made a session; a holder that never started did not
+                return match why.strip_prefix("could not start: ") {
+                    Some(e) => Err(format!("could not start the session: {e}")),
+                    None => Ok(()),
+                };
+            }
+            if hold::socket(dir).exists() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Err("the session did not start within 5 seconds".into())
+    }
+
+    /// Starts `agent` (or `TERMINAL`) in `project` as a new session.
+    pub fn start(&self, root: &Path, project: &Project, agent: &str) -> Result<Meta, String> {
+        if agent != TERMINAL && !machines::AGENTS.contains(&agent) {
+            return Err(format!("unsupported agent: {agent}"));
+        }
+        if project.machine == LOCAL && !Path::new(&project.path).is_dir() {
+            return Err(format!("no such folder: {}", project.path));
+        }
+        let id = new_id().map_err(|e| e.to_string())?;
+        let m = Meta {
+            agent_id: (agent == "claude").then(|| id.clone()),
+            id,
+            agent: agent.into(),
+            cwd: project.path.clone(),
+            machine: project.machine.clone(),
+            project: project.id.clone(),
+            started: now(),
+            transcript: None,
+        };
+        let dir = root.join(&m.id);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        save(&dir, &m)?;
+        self.spawn(&dir, &m, false)?;
+        Ok(m)
+    }
+
+    /// Starts an ended session again, through the agent's own resume.
+    pub fn resume(&self, root: &Path, id: &str) -> Result<(), String> {
+        let dir = dir_of(root, id)?;
+        let m = load(&dir).ok_or("no such session")?;
+        if is_live(&dir) {
+            return Err("the session is still running".into());
+        }
+        self.spawn(&dir, &m, true)
+    }
+}
+
+/// Opens the session's terminal. A holder that is gone without saying so (it crashed) is marked ended.
+pub fn connect(root: &Path, id: &str) -> Result<UnixStream, String> {
+    let dir = dir_of(root, id)?;
+    if !is_live(&dir) {
+        return Err("the session has ended".into());
+    }
+    UnixStream::connect(hold::socket(&dir)).map_err(|e| {
+        let _ = std::fs::write(hold::exit_file(&dir), "lost");
+        format!("the session is gone: {e}")
+    })
+}
+
+/// Ends a session if it still runs (waiting briefly for its holder to record it), then forgets it.
+pub fn close(root: &Path, id: &str) -> Result<(), String> {
+    let dir = dir_of(root, id)?;
+    if is_live(&dir) {
+        if let Ok(mut s) = UnixStream::connect(hold::socket(&dir)) {
+            let _ = std::io::Write::write_all(&mut s, &hold::frame(hold::KILL, &[]));
+        }
+        for _ in 0..100 {
+            if !is_live(&dir) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = std::fs::write(hold::exit_file(&dir), "closed");
+    }
+    forget(root, id)
+}
+
+/// Forgets an ended session. The agent's own transcript stays where the agent keeps it.
+pub fn forget(root: &Path, id: &str) -> Result<(), String> {
+    let dir = dir_of(root, id)?;
+    if is_live(&dir) {
+        return Err("end the session first".into());
+    }
+    std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
+}
+
+/// Every session, newest activity first.
+pub fn list(root: &Path, home: &Path) -> Vec<Owned> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return vec![];
+    };
+    let mut metas: Vec<(PathBuf, Meta)> = entries
+        .flatten()
+        .filter_map(|e| load(&e.path()).map(|m| (e.path(), m)))
+        .collect();
+    let claimed: Vec<String> = metas
+        .iter()
+        .filter_map(|(_, m)| m.agent_id.clone())
+        .collect();
+    let mut out: Vec<Owned> = metas
+        .iter_mut()
+        .map(|(dir, m)| {
+            if m.transcript.is_none() && m.machine == LOCAL {
+                if let Some((agent_id, path)) = find_transcript(home, m, &claimed) {
+                    m.agent_id = Some(agent_id);
+                    m.transcript = Some(path);
+                    let _ = save(dir, m);
+                }
+            }
+            let live = is_live(dir);
+            let session = m
+                .transcript
+                .as_deref()
+                .and_then(|t| read(m, Path::new(t), live));
+            Owned {
+                meta: m.clone(),
+                live,
+                session,
+            }
+        })
+        .collect();
+    out.sort_by_key(|o| {
+        std::cmp::Reverse(
+            o.session
+                .as_ref()
+                .map(|s| s.updated)
+                .unwrap_or(o.meta.started),
+        )
+    });
+    out
+}
+
+fn read(m: &Meta, path: &Path, live: bool) -> Option<Session> {
+    let updated = std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let quiet = now().saturating_sub(updated);
+    let mut s = match m.agent.as_str() {
+        "claude" => sources::claude::read(path, quiet, updated),
+        "codex" => sources::codex::read(path, quiet, updated),
+        _ => None,
+    }?;
+    // an agent that has ended runs nothing: what is left is the question it ended on, if any
+    if !live && s.state == State::Run {
+        s.state = State::Done;
+    }
+    Some(s)
+}
+
+/// The agent's transcript for `m`: Claude Code's is named after the id Overview gave it; Codex's is the first one in
+/// the session's folder written after it started that no other session has claimed.
+fn find_transcript(home: &Path, m: &Meta, claimed: &[String]) -> Option<(String, String)> {
+    match m.agent.as_str() {
+        "claude" => {
+            let name = format!("{}.jsonl", m.id);
+            sources::claude::files(home)
+                .into_iter()
+                .find(|f| f.file_name().is_some_and(|n| n.to_string_lossy() == name))
+                .map(|f| (m.id.clone(), f.to_string_lossy().into_owned()))
+        }
+        "codex" => {
+            let mut files: Vec<PathBuf> = sources::codex::files(home)
+                .into_iter()
+                .filter(|f| {
+                    std::fs::metadata(f)
+                        .and_then(|x| x.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .is_some_and(|t| t.as_secs() >= m.started)
+                })
+                .collect();
+            // rollout file names start with their creation time, so the name order is the start order
+            files.sort();
+            files.into_iter().find_map(|f| {
+                let s = sources::codex::read(&f, 0, 0)?;
+                (s.cwd == m.cwd && !claimed.contains(&s.id))
+                    .then(|| (s.id, f.to_string_lossy().into_owned()))
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_uuids_and_nothing_else_names_a_folder() {
+        let id = new_id().unwrap();
+        assert!(valid_id(&id));
+        assert_eq!(&id[14..15], "4");
+        assert!(dir_of(Path::new("/x"), "../../etc").is_err());
+        assert!(dir_of(Path::new("/x"), &id).is_ok());
+    }
+
+    fn meta(agent: &str, machine: &str) -> Meta {
+        Meta {
+            id: "a".into(),
+            agent: agent.into(),
+            cwd: "~/w x".into(),
+            machine: machine.into(),
+            project: "p".into(),
+            started: 0,
+            agent_id: None,
+            transcript: None,
+        }
+    }
+
+    #[test]
+    fn resume_uses_the_agents_own_id_once_there_is_something_to_resume() {
+        let mut m = meta("codex", LOCAL);
+        assert_eq!(argv(&m, false).unwrap(), ["codex"]);
+        assert_eq!(argv(&m, true).unwrap(), ["codex"]);
+        m.agent_id = Some("c1".into());
+        assert_eq!(argv(&m, true).unwrap(), ["codex", "resume", "c1"]);
+        m.agent = "claude".into();
+        assert_eq!(argv(&m, false).unwrap(), ["claude", "--session-id", "a"]);
+        // nothing typed yet: no transcript, so a resume starts it again under the same id
+        assert_eq!(argv(&m, true).unwrap(), ["claude", "--session-id", "a"]);
+        m.transcript = Some("/t.jsonl".into());
+        assert_eq!(argv(&m, true).unwrap(), ["claude", "--resume", "c1"]);
+        assert_eq!(argv(&meta("gemini", LOCAL), true).unwrap(), ["gemini"]);
+        assert!(argv(&meta("rm", LOCAL), false).is_err());
+    }
+
+    #[test]
+    fn a_remote_session_is_ssh_into_the_folder_through_the_login_shell() {
+        let line = argv(&meta("claude", "box"), false).unwrap();
+        assert_eq!(
+            &line[..6],
+            ["ssh", "-t", "-o", "ServerAliveInterval=15", "--", "box"]
+        );
+        assert!(
+            line[6].starts_with(r#"cd "$HOME"/'w x' && exec "${SHELL:-sh}" -lic "#),
+            "{}",
+            line[6]
+        );
+        let shell = argv(&meta(TERMINAL, "box"), false).unwrap();
+        assert_eq!(shell[6], r#"cd "$HOME"/'w x' && exec "${SHELL:-sh}" -l"#);
+        assert!(argv(&meta(TERMINAL, "-oProxyCommand=x"), false).is_err());
+    }
+
+    #[test]
+    fn a_remote_command_line_survives_the_remote_shell() {
+        // the login shell's -c argument, once the remote shell has unquoted it, runs the agent's own words
+        let line = argv(&meta("claude", "box"), false).unwrap();
+        let inner = line[6].split(" -lic ").nth(1).unwrap();
+        let out = std::process::Command::new("sh")
+            .args(["-c", &format!("set -- {inner}; printf '%s' \"$1\"")])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "exec 'claude' '--session-id' 'a'"
+        );
+    }
+}
