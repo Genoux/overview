@@ -20,6 +20,8 @@ The job: know at any moment what is running, what is done and what needs them, w
 
 ## Product Purpose
 
+Experiment (branch `experiment/session-manager`, 2026-11-20): Overview starts and owns its sessions instead of watching other apps' sessions, and drops the map: a list of sessions by project, each one's terminal, and a brief per project. The rest of this section describes the earlier monitor.
+
 Overview is a read-only monitor of every agent session the user runs. It draws them as a small isometric pixel world they can pan around: each project is its own station or office, and each agent session is a creature working in it. An LLM summarises each session into a ranked to-do list and writes an end-of-day digest and a morning brief.
 
 Success: the user opens Overview instead of asking agents "where are we at?", and acts on its "needs you" list first.

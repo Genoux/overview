@@ -35,6 +35,15 @@
         "value": "instrument sans",
         "createdAt": "2026-11-05T17:08:27.644Z",
         "reason": "Signal design system: Instrument Sans is the shared prose face for Overview and Hangar (DESIGN.md, ../signal tokens)"
+      },
+      {
+        "rule": "border-accent-on-rounded",
+        "value": "*",
+        "files": [
+          "app/web/index.html"
+        ],
+        "createdAt": "2026-11-20T13:40:34.595Z",
+        "reason": "agent judgment: the finding is Signal's kbd keycap (vendor/signal/signal.css) with a 2px bottom edge for key depth, not an accent border; Signal is edited only in ../signal per AGENTS.md"
       }
     ]
   }
