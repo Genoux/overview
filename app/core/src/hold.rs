@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 pub const INPUT: u8 = 0;
 pub const RESIZE: u8 = 1;
 pub const KILL: u8 = 2;
+const CLIENT_STALL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The session's socket. A socket path is limited to about 100 bytes (104 on macOS), which the app's data folder
 /// plus an id overruns on macOS, so it lives in the owner's private runtime folder: `XDG_RUNTIME_DIR` on Linux,
@@ -179,6 +180,11 @@ fn attach(
     master: &Arc<Mutex<Box<dyn MasterPty + Send>>>,
     killer: &Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>>,
 ) {
+    // The output loop writes to the client while holding the screen lock, so a client that
+    // stops reading must fail its write and be dropped instead of freezing the agent.
+    if conn.set_write_timeout(Some(CLIENT_STALL)).is_err() {
+        return;
+    }
     let Ok(mut reader) = conn.try_clone() else {
         return;
     };
