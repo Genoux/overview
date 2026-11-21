@@ -1,10 +1,14 @@
-// UI and boot: input, camera follow, the info panel (machine, project), rail (now / tasks / brief), status bar, popovers, toast, demo, frame loop.
-// The tracker only tracks: nothing here ever writes to an agent.
+// UI and boot: input, camera follow, the info panel (machine, project), rail (today / projects / tasks), the workspace
+// tabs (map and sessions), the finder (Ctrl+K, new session), settings (machines, summaries), status bar, toast, demo.
 import { G, C, reduce, readSignal, clone, INITIAL, EVENTS, HOSTS, PROJECTS, PSUM, byId, hostOf, fmt, esc, wantsDesk, waiting, hourNow, nightFactor } from './core.js';
 import { gene } from './creatures.js';
 import { buildWorld } from './world.js';
 import { body, simulate, settle, onStateChange, activity, resetLife } from './life.js';
-import { live, loadReal, watch, act, where, meta, refreshNow } from './source.js';
+import { live, loadReal, watch, act, where, meta, refreshNow, onSnapshot, plotOf, projectByPlot } from './source.js';
+import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, start as startSession } from './workspace.js';
+import { initFinder, openPalette, openAddProject } from './finder.js';
+import { agentIcon } from './agents.js';
+import { taskRow, addField, taskClick, taskSubmit, openTasks, doneTasks } from './tasks.js';
 import { cv, stage, resize, fit, frameTo, stepZoom, glide, toW, draw, edgeMarkers, placeTip, minimap, mmJump, hitAgent, hitArea, DIAM } from './render.js';
 
 /* ---------------- boot ---------------- */
@@ -17,13 +21,13 @@ resize();
 if (window.ResizeObserver) new ResizeObserver(resize).observe(stage); else window.addEventListener('resize', resize);
 fit(true);
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
-function crumb() { document.getElementById('crumb-n').textContent = ' · ' + plural(G.S.length, 'agent', 'agents') + ' on ' + plural(HOSTS.length, 'machine', 'machines'); }
+function crumb() { const el = document.getElementById('crumb-n'); if (el) el.textContent = ' · ' + plural(G.S.length, 'agent', 'agents') + ' on ' + plural(HOSTS.length, 'machine', 'machines'); }
 crumb();
 
 /* ---------------- frame loop ---------------- */
 let last = 0, drag = null;
 function frame(now) {
-  if (document.hidden) { requestAnimationFrame(frame); return; }
+  if (document.hidden || document.body.classList.contains('view-project')) { last = 0; requestAnimationFrame(frame); return; }
   const t = now / 1000, dt = Math.min(0.1, last ? t - last : 0); last = t; G.t = t;
   G.night = nightFactor(hourNow());
   const e = reduce ? 1 : Math.min(1, dt * 10);
@@ -222,72 +226,77 @@ function renderNow() {
 }
 
 /* tracker */
-let TASKS = [];
-const SEED = [
-  { title: 'Write the gramly release notes', proj: 'gramly' }, { title: 'Reply to Max about the Hangar shell', proj: 'hangar-roadmap' },
-  { title: 'Book an hour to review the culture diffs', proj: 'culture' }, { title: 'Renew the home-server TLS certificate', proj: null }
+// Tasks across every project, grouped by project, the most urgent first. The model adds and closes most of them as
+// sessions run (see tasks.js); in a plain browser the sample tasks stand in.
+const SAMPLE = [
+  { id: 's1', title: 'Write the gramly release notes', project: 'gramly', priority: 'high', by_ai: true, at: Date.now() - 47 * 60000 },
+  { id: 's2', title: 'Reply to Max about the Hangar shell', project: 'hangar-roadmap', priority: 'normal', at: Date.now() - 94 * 60000 },
+  { id: 's3', title: 'Renew the home-server TLS certificate', project: null, priority: 'critical', at: Date.now() - 141 * 60000 },
 ];
-const TASKS_KEY = live ? 'overview.tasks.v1' : 'overview.tasks.mock2';
-try { TASKS = JSON.parse(localStorage.getItem(TASKS_KEY) || 'null'); } catch (e) { TASKS = null; }
-if (!Array.isArray(TASKS)) TASKS = live ? [] : SEED.map((t, i) => ({ id: 'seed' + i, title: t.title, proj: t.proj, at: Date.now() - (i + 1) * 47 * 60000, doneAt: null }));
-function saveTasks() { try { localStorage.setItem(TASKS_KEY, JSON.stringify(TASKS)); } catch (e) { /* storage blocked: tasks live for this visit only */ } }
-function taskForSession() { return null; }
-const short = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
-// "#gramly" anywhere in the text links the task to that project and is taken out of the title
-function addTask(text) {
-  const m = text.match(/#([\w-]+)/), proj = m && PROJECTS.some((p) => p.id === m[1]) ? m[1] : null;
-  const title = (proj ? text.replace(m[0], '') : text).replace(/\s+/g, ' ').trim(); if (!title) return;
-  TASKS.unshift({ id: 't' + Date.now().toString(36), title, proj, at: Date.now(), doneAt: null }); saveTasks(); renderTasks();
+if (!live) meta.tasks = SAMPLE;
+/** The open task that came from a session, if any. */
+function taskForSession(id) { return meta.tasks.find((t) => t.session === id && !t.done_at) || null; }
+/** "add a task" on a session: the Tasks tab, its field filled with what the session says to do next, for its project. */
+function taskFrom(s) {
+  if (!s) return;
+  showTab('tasks'); renderTasks();
+  const i = pTasks.querySelector('.tk-add input'); if (!i) return;
+  const p = meta.projects.find((x) => x.id === s.project) || projectByPlot(s.plot);
+  i.value = (p ? '#' + p.name + ' ' : '') + ((s.sum && (s.sum.needs || s.sum.next)) || s.title || ''); i.focus();
 }
-function autoTasks() { /* tasks are the owner's own; what agents need lives in Today */ }
-const hhmm = (ms) => { const d = new Date(ms); return (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes(); };
-const RM = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 3.5l5 5M8.5 3.5l-5 5" stroke="currentColor" stroke-width="1.3"/></svg>';
+function autoTasks() {}
+let showDoneTasks = false;
 function renderTasks() {
-  const open = TASKS.filter((t) => !t.doneAt), done = TASKS.filter((t) => t.doneAt).sort((a, b) => b.doneAt - a.doneAt);
+  const open = openTasks(), done = doneTasks();
   document.getElementById('tcount').textContent = open.length || '';
-  const meta = (t) => { const p = t.proj && PROJECTS.find((x) => x.id === t.proj); return p ? '<span class="sg-row__meta">' + PROJ + esc(p.id) + ' · ' + esc((HOSTS.find((h) => h.id === p.host) || {}).name || '') + '</span>' : ''; };
-  const row = (t) => '<div class="sg-row sg-row--task' + (t.proj ? ' is-linked' : '') + '"' + (t.proj ? ' data-tproj="' + esc(t.proj) + '" title="Open ' + esc(t.proj) + '"' : '') + '><button class="sg-checkbox" type="button" data-check="' + t.id + '" aria-label="Mark done: ' + esc(t.title) + '">' + CHECK + '</button><span class="sg-row__title sg-row__title--clamp">' + esc(t.title) + '</span>' +
-    '<span class="sg-row__age"><span class="sg-row__age-value">' + fmt(Math.floor((Date.now() - t.at) / 60000)) + '</span><button class="sg-icon-btn sg-row__reveal" type="button" data-rm="' + t.id + '" aria-label="Remove task: ' + esc(t.title) + '" title="Remove task">' + RM + '</button></span>' + meta(t) + '</div>';
-  let h = '<form class="add" id="addf"><input class="sg-input" id="addi" type="text" placeholder="Add a task · #project links it" aria-label="New task" autocomplete="off"><button class="sg-btn sg-btn--lg" type="submit">add</button></form>';
-  h += group('todo', '', '', 'to do', open.length, '', open.length ? open.map(row).join('') : '<div class="sg-row"><span></span><span class="sg-row__summary">Nothing to do.</span></div>');
-  if (done.length) h += group('tdone', '', icon('done'), 'done', done.length, '', done.slice(0, 12).map((t) => '<div class="sg-row sg-row--task is-done"><button class="sg-checkbox" type="button" data-uncheck="' + t.id + '" aria-label="Reopen: ' + esc(t.title) + '">' + CHECK + '</button><span class="sg-row__title sg-row__title--clamp">' + esc(t.title) + '</span><span class="sg-row__age">' + hhmm(t.doneAt) + '</span></div>').join(''));
+  const name = (pid) => { const p = meta.projects.find((x) => x.id === pid); return p ? p.name : pid || ''; };
+  const groups = [...new Set(open.map((t) => t.project || ''))];
+  let h = '<div class="tasks-head"><h2>' + (open.length ? plural(open.length, 'task', 'tasks') + ' to do' : 'Nothing to do') + '</h2><p class="by">' + (live && !(meta.llm && meta.llm.has_key) ? 'Add an OpenRouter key in Settings, then ✦ analyze in a project lists what your agents leave you.' : '✦ analyze in a project adds what its sessions leave you; send a task to an agent and it checks it off when done.') + '</p>' + addField('', 'Add a task · #project · ! high · !! critical') + '</div>';
+  for (const g of groups) {
+    const mine = open.filter((t) => (t.project || '') === g), p = meta.projects.find((x) => x.id === g);
+    h += '<section class="tk-group"><header class="tk-group__head"' + (p ? ' data-tproject="' + p.id + '" title="Open ' + esc(p.name) + '"' : '') + '><b>' + esc(g ? name(g) : 'no project') + '</b>' + (p && p.machine !== 'local' ? '<span>' + esc(p.machine) + '</span>' : '') + '<i>' + mine.length + '</i></header><div class="tk-list">' + mine.map(taskRow).join('') + '</div></section>';
+  }
+  if (done.length) h += '<section class="tk-group tk-group--done"><button type="button" class="pp__toggle" data-showdone="1">' + (showDoneTasks ? '▾' : '▸') + ' done <span>' + done.length + '</span></button>' + (showDoneTasks ? '<div class="tk-list">' + done.slice(0, 30).map(taskRow).join('') + '</div>' : '') + '</section>';
+  const typed = pTasks.querySelector('.tk-add input'), keep = typed && document.activeElement === typed ? typed.value : null;
   pTasks.innerHTML = h;
+  if (keep !== null) { const i = pTasks.querySelector('.tk-add input'); i.value = keep; i.focus(); }
 }
-pTasks.addEventListener('submit', (e) => { e.preventDefault(); const i = document.getElementById('addi'), v = i.value.trim(); if (v) { addTask(v); const ni = document.getElementById('addi'); if (ni) ni.focus(); } });
-pTasks.addEventListener('click', (e) => {
-  const sh = e.target.closest('[data-shut]'); if (sh) { const k = sh.getAttribute('data-shut'); toggleGroup(sh, k); return; }
-  const c = e.target.closest('[data-check]'), u = e.target.closest('[data-uncheck]'), r = e.target.closest('[data-rm]');
-  if (c) { const t = TASKS.find((x) => x.id === c.getAttribute('data-check')); if (t) { t.doneAt = Date.now(); saveTasks(); renderTasks(); toast('Done: ' + t.title); } return; }
-  if (u) { const t = TASKS.find((x) => x.id === u.getAttribute('data-uncheck')); if (t) { t.doneAt = null; saveTasks(); renderTasks(); } return; }
-  if (r) { TASKS = TASKS.filter((x) => x.id !== r.getAttribute('data-rm')); saveTasks(); renderTasks(); return; }
-  const tp = e.target.closest('[data-tproj]'); if (tp) revealProject(tp.getAttribute('data-tproj'));   // a linked task opens its project
+pTasks.addEventListener('submit', async (e) => {
+  // "#name" anywhere links the task to that project
+  const f = e.target.closest('[data-tadd]'); if (!f) return;
+  const i = f.querySelector('input'), m = i.value.match(/#([^\s#]+)/), p = m && meta.projects.find((x) => x.name.toLowerCase() === m[1].toLowerCase());
+  if (m && p) { f.dataset.tadd = p.id; i.value = i.value.replace(m[0], '').replace(/\s+/g, ' ').trim(); } else f.dataset.tadd = '';
+  if (!live) { e.preventDefault(); toast('Prototype: would add “' + i.value + '”'); return; }
+  await taskSubmit(e, toast); renderTasks();
+});
+pTasks.addEventListener('click', async (e) => {
+  if (e.target.closest('[data-showdone]')) { showDoneTasks = !showDoneTasks; renderTasks(); return; }
+  const gp = e.target.closest('[data-tproject]'); if (gp) { openProject(gp.dataset.tproject); return; }
+  if (await taskClick(e, toast, openSession)) renderTasks();
 });
 // Today: what needs you, where each project stands, what is running, what finished, and what is stale
 let openId = (location.hash.match(/open=(\w+)/) || [])[1] || null; const CLOSED = [];   // #open=<id> opens one item (for screenshots)
-const inApp = (s) => (s.run ? 'in ' + s.run.app : 'not open');
+const inApp = (s) => (s.run ? 'running' : 'ended');
 const ARROW = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 8 8 4M4.5 4H8v3.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
 // the one way to get to a session, the same everywhere: bring its window to the front, or resume it when no app has it open
-function goBtn(s) { const tip = s.run ? 'Focus: bring its window to the front' : 'Resume: not open anywhere, opens it in a new terminal'; return '<button class="sg-icon-btn sg-icon-btn--bordered sg-row__reveal" type="button" data-go="' + s.id + '" title="' + tip + '" aria-label="' + tip + '">' + ARROW + '</button>'; }
+function goBtn(s) { const tip = s.run ? 'Open its terminal' : 'Open it (ended: resume it from its tab)'; return '<button class="sg-icon-btn sg-icon-btn--bordered sg-row__reveal" type="button" data-go="' + s.id + '" title="' + tip + '" aria-label="' + tip + '">' + ARROW + '</button>'; }
 async function go(id) {
   const s = byId(id); if (!s) return;
-  if (!live) { toast(s.run ? 'Prototype: would bring ' + s.run.app + ' to the front, on the tab running ' + s.plot : 'Prototype: would resume ' + s.plot + ' in a new terminal'); return; }
-  const r = await act('go', id);
-  if (!r.ok) { toast('Could not open it: ' + r.error.replace(/^Error:\s*/, '')); return; }
-  const v = String(r.value || '');
-  toast(v.startsWith('focus:') ? 'Brought ' + v.slice(6) + ' to the front' : v === 'shell' ? 'Opened a shell on ' + hostOf(s).name + ' in its folder' : 'Resumed in a new terminal');
+  if (!live) { toast('Prototype: would open ' + s.plot + ' in a tab'); return; }
+  openSession(id);
 }
 // the opened session: where it runs, where its files are (a link), what is done and left; closing is a quiet link
 function detail(s) {
   const r = s.run;
-  return '<div class="sg-row__details"><div class="sg-detail"><span class="sg-detail__label">runs</span><span>' + (r ? esc(r.app) + ' · ' + esc(r.tty) + ' · pid ' + r.pid + ' · open ' + r.open : 'not open in any app · last active ' + fmt(s.since) + ' ago') + '</span></div>' +
+  return '<div class="sg-row__details"><div class="sg-detail"><span class="sg-detail__label">runs</span><span>' + esc(s.agent || 'agent') + ' · ' + (r ? 'running in the background' : 'ended · last active ' + fmt(s.since) + ' ago') + '</span></div>' +
     '<div class="sg-detail"><span class="sg-detail__label">where</span><span>' + whereLine(s) + '</span></div>' +
     (s.sum ? '<div class="sg-detail"><span class="sg-detail__label">done</span><span>' + esc(s.sum.done) + '</span></div>' + (s.sum.left ? '<div class="sg-detail"><span class="sg-detail__label">left</span><span>' + esc(s.sum.left) + '</span></div>' : '') : '') +
-    (s.state === 'run' ? '' : '<div class="sg-detail"><span class="sg-detail__label"></span><span><button class="sg-link sg-link--subtle" type="button" data-close="' + s.id + '">' + (r ? 'close session' : 'clear from Overview') + '</button></span></div>') + '</div>';
+    '<div class="sg-detail"><span class="sg-detail__label"></span><span class="detail-actions"><button class="sg-link" type="button" data-go="' + s.id + '">open</button><button class="sg-link" type="button" data-taskfrom="' + s.id + '">add a task</button>' + (s.state === 'run' && r ? '' : '<button class="sg-link sg-link--subtle" type="button" data-close="' + s.id + '">' + (r ? 'end session' : 'remove from Overview') + '</button>') + '</span></div></div>';
 }
 function whereLine(s) {
   const folder = live ? (s.machine === 'local' ? where(s.cwd) : s.cwd) : '~/code/' + s.plot, branch = live ? s.branch : 'main';
   const place = esc(hostOf(s).name) + ' · ' + esc(folder);
-  return (!live || s.machine === 'local' ? '<button class="sg-link" type="button" data-dir="' + s.id + '" title="Open the folder">' + place + '</button>' : place) + (branch ? ' · ⎇ ' + esc(branch) : '');
+  return place + (branch ? ' · ⎇ ' + esc(branch) : '');
 }
 // a session row: status · title · age · ↗, then a meta line and one summary line; a click opens it in place and shows it on the map
 function srow(s, title, line, lineKey) {
@@ -318,14 +327,15 @@ function renderToday() {
   const need = S.filter((s) => s.state === 'wait' || s.state === 'err').sort((a, b) => (a.prio ?? 9) - (b.prio ?? 9));
   const run = S.filter((s) => s.state === 'run'), done = S.filter((s) => s.state === 'done'), stale = S.filter((s) => s.state === 'idle');
   const openN = S.filter((s) => s.run).length;
-  let h = '<div class="head"><h2>' + (need.length === 1 ? '1 thing needs you' : need.length ? need.length + ' things need you' : 'Nothing needs you') + '</h2><p class="by">' + (live ? '' : 'since yesterday 18:40 · ') + done.length + ' finished · ' + openN + ' open in apps · ' + HOSTS.length + (HOSTS.length > 1 ? ' machines' : ' machine') + llmLine() + '</p></div>';
+  let h = '<div class="head"><h2>' + (need.length === 1 ? '1 thing needs you' : need.length ? need.length + ' things need you' : 'Nothing needs you') + '</h2><p class="by">' + (live ? '' : 'since yesterday 18:40 · ') + done.length + ' finished · ' + openN + ' running · ' + HOSTS.length + (HOSTS.length > 1 ? ' machines' : ' machine') + llmLine() + '</p></div>';
   const jumps = [['need', 'needs you', need.length, ' sg-stat--wait'], ['run', 'running', run.length], ['done', 'finished', done.length], ['stale', 'stale', stale.length]];
   h += '<nav class="jump" aria-label="Jump to a group"><div class="sg-stats">' + jumps.map((j) => '<button type="button" data-jump="' + j[0] + '" class="sg-stat' + (j[2] ? j[3] || '' : ' is-zero') + '"><b class="sg-stat__value">' + j[2] + '</b><span class="sg-stat__label">' + j[1] + '</span></button>').join('') + '</div></nav>';
+  if (live && !S.length) { const last = meta.projects[meta.projects.length - 1]; pBrief.innerHTML = '<div class="quiet quiet--panel"><h3>No agent yet</h3><p>' + (last ? 'Open a project and press + to start Claude Code, Codex or another agent. Overview keeps it running, tells you here when it needs you, and summarizes what it did.' : 'Add a project (a folder on this computer or one of your machines), then start Claude Code, Codex or another agent in it.') + '</p><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-wizard="' + (last ? esc(last.id) : '') + '">' + (last ? 'open ' + esc(last.name) : 'add project') + '</button></div><p class="quiet__next">search anything with <kbd>Ctrl K</kbd></p></div>'; return; }
   h += group('need', 'sg-group--wait', icon('wait'), 'needs you', need.length, '', need.length ? need.map((s) => srow(s, s.sum ? s.sum.needs : s.title, s.sum && s.sum.next, 'then')).join('') : '<div class="sg-row"><span></span><span class="sg-row__summary">Nothing is waiting on you.</span></div>');
   if (run.length) h += group('run', '', icon('run'), 'running', run.length, '', run.map((s) => srow(s, s.title, s.sum && s.sum.done)).join(''));
   if (done.length) h += group('done', '', icon('done'), 'finished', done.length, '<button class="sg-group__action" type="button" data-closeall="done">close all</button>', done.map((s) => srow(s, s.title, s.sum && s.sum.next, 'next')).join(''));
   if (stale.length) h += group('stale', '', icon('idle'), 'stale', stale.length, '<button class="sg-group__action" type="button" data-closeall="idle">clear all</button>', stale.map((s) => srow(s, s.title, s.sum && s.sum.done)).join(''));
-  const hidden = live ? meta.archived : CLOSED.length;
+  const hidden = live ? 0 : CLOSED.length;
   if (hidden) h += '<div class="arch">' + hidden + ' closed · transcripts kept · <button type="button" data-restore-m="1">bring back</button></div>';
   const top = pBrief.scrollTop; pBrief.innerHTML = h; pBrief.scrollTop = top;
 }
@@ -341,22 +351,33 @@ function projSum(pid, ss) {
 }
 function renderProjects() {
   const S = G.S, ORD = ['wait', 'err', 'run', 'done', 'idle'], rank = (s) => ORD.indexOf(s.state);
-  const projs = PROJECTS.map((p) => ({ p, ss: S.filter((s) => s.plot === p.id).sort((a, b) => rank(a) - rank(b)) })).filter((x) => x.ss.length);
-  const blockedN = projs.filter((x) => rank(x.ss[0]) < 2).length;
-  let h = '<div class="head"><h2>' + projs.length + ' projects</h2><p class="by">' + (blockedN ? blockedN + ' waiting on you · ' : '') + S.length + ' sessions on ' + HOSTS.length + ' machines</p></div>';
+  const projs = PROJECTS.map((p) => ({ p, ss: S.filter((s) => s.plot === p.id).sort((a, b) => rank(a) - rank(b)) })).filter((x) => live || x.ss.length);
+  const blockedN = projs.filter((x) => x.ss.length && rank(x.ss[0]) < 2).length;
+  let h = '<div class="head"><h2>' + plural(projs.length, 'project', 'projects') + '</h2><p class="by">' + (blockedN ? blockedN + ' waiting on you · ' : '') + plural(S.length, 'agent', 'agents') + ' on ' + plural(HOSTS.length, 'machine', 'machines') + '</p></div>';
+  if (!projs.length) h += '<div class="quiet quiet--panel"><h3>No projects yet</h3><p>A project is a folder, on this computer or on one of your machines. Open one and start a terminal or an agent in it.</p><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-wizard="folder">open a folder</button></div></div>';
   for (const host of HOSTS) {
-    const mine = projs.filter((x) => hostOf(x.ss[0]).id === host.id).sort((a, b) => rank(a.ss[0]) - rank(b.ss[0]));
+    const lead = (x) => (x.ss[0] ? rank(x.ss[0]) : 9);
+    const mine = projs.filter((x) => x.p.host === host.id).sort((a, b) => lead(a) - lead(b));
     if (!mine.length) continue;
     h += group('m-' + host.id, '', PROJ, host.name + (host.sub === 'ssh' ? ' · ssh' : ''), mine.length, '', mine.map(({ p, ss }) => {
-      const ps = projSum(p.id, ss), lead = ss[0], blocked = rank(lead) < 2, isOpen = openProj === p.id;
-      return '<div class="sg-row' + (blocked ? ' sg-row--blocked' : '') + (isOpen ? ' is-open' : '') + '" data-proj="' + p.id + '">' + icon(lead.state, true) + '<span class="sg-row__title sg-row__title--mono">' + esc(p.id) + '</span><span class="sg-row__age"><span class="seg">' + ss.map((s) => '<i class="' + s.state + '"></i>').join('') + '</span>' + ss.length + (ss.length > 1 ? ' sessions' : ' session') + '</span>' +
+      const ps = projSum(p.id, ss), lead = ss[0] || { state: 'idle' }, blocked = rank(lead) < 2, isOpen = openProj === p.id;
+      const terms = live ? meta.sessions.filter((x) => x.project === p.pid && x.agent === 'terminal' && x.live).length : 0;
+      const acts = live ? '<div class="sg-row__actions"><button class="sg-btn sg-btn--primary" type="button" data-pnew="' + esc(p.pid) + '">+ session</button><button class="sg-btn" type="button" data-pterm="' + esc(p.pid) + '">terminal' + (terms ? ' (' + terms + ' open)' : '') + '</button><button class="sg-btn sg-btn--ghost" type="button" data-premove="' + esc(p.pid) + '">remove project</button></div>' : '';
+      return '<div class="sg-row' + (blocked ? ' sg-row--blocked' : '') + (isOpen ? ' is-open' : '') + '" data-proj="' + p.id + '">' + icon(lead.state, true) + '<span class="sg-row__title sg-row__title--mono">' + esc(p.id) + '</span><span class="sg-row__age"><span class="seg">' + ss.map((s) => '<i class="' + s.state + '"></i>').join('') + '</span>' + (ss.length ? ss.length + (ss.length > 1 ? ' agents' : ' agent') : 'no agent yet') + '</span>' +
         (ps.at ? '<span class="sg-row__summary">' + esc(ps.at) + '</span>' : '') + (ps.next ? '<span class="sg-row__summary"><b>next</b>' + esc(ps.next) + '</span>' : '') +
-        (isOpen ? '<div class="sg-row__children">' + ss.map((s) => srow(s, s.title)).join('') + '</div>' : '') + '</div>';
+        (isOpen ? (ss.length ? '<div class="sg-row__children">' + ss.map((s) => srow(s, s.title)).join('') + '</div>' : '') + acts : '') + '</div>';
     }).join(''));
   }
   const top = pProj.scrollTop; pProj.innerHTML = h; pProj.scrollTop = top;
 }
-pProj.addEventListener('click', (e) => {
+pProj.addEventListener('click', async (e) => {
+  if (e.target.closest('[data-wizard]')) { openAddProject(); return; }
+  const pn = e.target.closest('[data-pnew]'); if (pn) { openProject(pn.dataset.pnew); return; }
+  const pt = e.target.closest('[data-pterm]'); if (pt) { const t = meta.sessions.find((x) => x.project === pt.dataset.pterm && x.agent === 'terminal' && x.live); if (t) openSession(t.id); else startSession(pt.dataset.pterm, 'terminal'); return; }
+  const pr0 = e.target.closest('[data-premove]'); if (pr0) {
+    if (pr0.dataset.armed !== '1') { pr0.dataset.armed = '1'; pr0.textContent = 'confirm: remove'; pr0.classList.add('is-armed'); setTimeout(() => { if (pr0.isConnected) { pr0.dataset.armed = ''; pr0.textContent = 'remove project'; pr0.classList.remove('is-armed'); } }, 3000); return; }
+    const r = await act('project_remove', null, { id: pr0.dataset.premove }); toast(r.ok ? 'Project removed. Nothing changed in its folder.' : r.error); if (r.ok) { openProj = null; await refreshNow(); } return;
+  }
   if (sessionClick(e, renderProjects)) return;
   const sh = e.target.closest('[data-shut]'); if (sh) { const k = sh.getAttribute('data-shut'); toggleGroup(sh, k); return; }
   const pr = e.target.closest('[data-proj]'); if (!pr) return;
@@ -365,6 +386,7 @@ pProj.addEventListener('click', (e) => {
 // what every session row does, wherever it is: ↗ goes to it, the folder link opens the folder, close closes, a click opens it in place
 function sessionClick(e, rerender) {
   const g = e.target.closest('[data-go]'); if (g) { go(g.getAttribute('data-go')); return true; }
+  const tf = e.target.closest('[data-taskfrom]'); if (tf) { taskFrom(byId(tf.getAttribute('data-taskfrom'))); return true; }
   const d = e.target.closest('[data-dir]'); if (d) { const id = d.getAttribute('data-dir'); if (live) revealFolder(id); else toast('Prototype: would open ~/code/' + byId(id).plot + ' in Finder'); return true; }
   const c = e.target.closest('[data-close]'); if (c) { const id = c.getAttribute('data-close'); if (armed(c, [id])) closeIds([id]); return true; }
   if (e.target.closest('button')) return false;
@@ -411,6 +433,7 @@ function revealSession(id) {
   renderToday(); show(pBrief.querySelector('[data-x="' + id + '"]'));
 }
 function revealProject(pid) {
+  if (live) { const p = projectByPlot(pid); if (p) { openProject(p.id); return; } }
   const first = G.S.find((s) => s.plot === pid); if (!first) return;
   showTab('proj'); SHUT['m-' + hostOf(first).id] = false; openProj = pid; renderProjects(); show(pProj.querySelector('[data-proj="' + pid + '"]'));
 }
@@ -433,8 +456,8 @@ async function closeIds(ids) {
   const procs = list.filter((x) => x.run).length;
   if (live) {
     const errs = [];
-    for (const x of list) { const r = await act('close', x.id); if (!r.ok) errs.push(x.title + ': ' + r.error.replace(/^Error:\s*/, '')); }
-    openId = null; await refreshNow(G, null, rebuild);
+    for (const x of list) { const r = await act(x.run ? 'stop' : 'forget', x.id); if (!r.ok) errs.push(x.title + ': ' + r.error); }
+    openId = null; await refreshNow();
     toast(errs.length ? 'Could not close ' + errs.join('; ') : (list.length === 1 ? 'Closed ' + list[0].title : 'Closed ' + list.length + ' sessions') + (procs ? ' · ' + procs + (procs > 1 ? ' agents' : ' agent') + ' ended' : '') + ' · transcripts kept');
     return;
   }
@@ -444,6 +467,7 @@ async function closeIds(ids) {
 }
 pBrief.addEventListener('click', (e) => {
   const stop = () => e.stopImmediatePropagation();
+  const wz = e.target.closest('[data-wizard]'); if (wz) { if (wz.dataset.wizard) openProject(wz.dataset.wizard); else openAddProject(); stop(); return; }
   const ca = e.target.closest('[data-closeall]'); if (ca) { const ids = G.S.filter((s) => s.state === ca.getAttribute('data-closeall')).map((s) => s.id); if (armed(ca, ids)) closeIds(ids); stop(); return; }
   const rs = e.target.closest('[data-restore-m]'); if (rs) { restoreClosed(); stop(); return; }
   const sh = e.target.closest('[data-shut]'); if (sh) { const k = sh.getAttribute('data-shut'); toggleGroup(sh, k); stop(); return; }
@@ -475,7 +499,23 @@ document.getElementById('status').addEventListener('click', (e) => {
   if (b.hasAttribute('data-fly')) { closePop(); flyTo(b.getAttribute('data-fly')); return; }
   const st = b.getAttribute('data-sl'); if (st) listPop(b, st, { run: 'running', done: 'done', err: 'failed', idle: 'asleep' }[st]);
 });
-function renderAll() { autoTasks(); renderNow(); renderTasks(); renderBrief(); renderStatus(); }
+// one panel that fails must not leave the rest of the window blank
+function safely(...parts) { for (const f of parts) { try { f(); } catch (e) { console.error(e); } } }
+function renderAll() { safely(autoTasks, renderNow, renderTasks, renderBrief, renderStatus, renderMapEmpty, renderEmpty); }
+// no project at all: one clean screen that says what Overview is and how to start
+function renderEmpty() {
+  const empty = live && !meta.projects.length;
+  document.body.classList.toggle('view-empty', empty);
+  document.getElementById('first').hidden = !empty;
+}
+document.getElementById('first').addEventListener('click', (e) => { if (e.target.closest('[data-first="project"]')) openAddProject(); if (e.target.closest('[data-first="machine"]')) openAddMachine(); });
+// the map with no worker: say what it will show and how to get there
+function renderMapEmpty() {
+  const el = document.getElementById('map-empty'); const empty = live && !G.S.length;
+  el.hidden = !empty; document.getElementById('stage').classList.toggle('is-empty', empty); if (!empty) return;
+  el.innerHTML = '<div class="quiet"><svg class="sg-icon agent-icon--xl" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11 3.5 6 6 1 3.5Z" fill="none" stroke="currentColor"/><path d="M1 6.5 6 9 11 6.5" fill="none" stroke="currentColor" opacity=".5"/></svg><h3>' + (meta.projects.length ? 'No worker yet' : 'Welcome to Overview') + '</h3><p>' + (meta.projects.length ? 'Every agent you start shows up here as a worker at its project’s desk: working, waiting on you, or done.' : 'Add a project (a folder on this computer or one of your machines), start an agent in it, and watch it work here.') + '</p><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-mapnew="1">' + (meta.projects.length ? 'open ' + esc(meta.projects[meta.projects.length - 1].name) : 'add project') + '</button>' + (meta.machines.length ? '' : '<button class="sg-btn" type="button" data-mapmachine="1">add a machine</button>') + '</div></div>';
+}
+document.getElementById('map-empty').addEventListener('click', (e) => { if (e.target.closest('[data-mapnew]')) { const last = meta.projects[meta.projects.length - 1]; if (last) openProject(last.id); else openAddProject(); } if (e.target.closest('[data-mapmachine]')) openAddMachine(); });
 function select(id, fromMap) {
   G.selId = id || null; renderNow();
   if (id && fromMap && tab === 'now') { const el = pNow.querySelector('[data-id="' + id + '"]'); if (el && window.matchMedia('(min-width: 861px)').matches) el.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' }); }
@@ -492,7 +532,7 @@ pNow.addEventListener('click', (e) => {
   const rv = e.target.closest('[data-reveal]'); if (rv) { revealFolder(rv.getAttribute('data-reveal')); return; }
   const ar = e.target.closest('[data-archive]'); if (ar) { archiveSession(ar.getAttribute('data-archive')); return; }
   if (e.target.closest('[data-restore]')) { restoreAll(); return; }
-  const tr = e.target.closest('[data-track]'); if (tr) { const s = byId(tr.getAttribute('data-track')); addTask(taskTitle(s) + ' (' + s.plot + ')', s.id, s.state === 'err' ? 'failed' : 'needs you'); toast('Tracking: ' + taskTitle(s)); return; }
+  const tr = e.target.closest('[data-track]'); if (tr) { taskFrom(byId(tr.getAttribute('data-track'))); return; }
   if (e.target.closest('[data-gotask]')) { showTab('tasks'); return; }
   const l = e.target.closest('[data-locate]') || e.target.closest('[data-id]'); if (!l) return;
   locate(l.getAttribute('data-locate') || l.getAttribute('data-id'));
@@ -503,11 +543,11 @@ function showTab(w) { tab = w; for (const k in TABS) { TABS[k][0].setAttribute('
 for (const k in TABS) TABS[k][0].addEventListener('click', () => showTab(k));
 
 /* ---------------- settings: machines (over the owner's ssh), summaries, about ---------------- */
-const setEl = document.getElementById('settings'); let addOpen = false, renaming = null, sshHosts = null;
+const setEl = document.getElementById('settings'); let addOpen = false, renaming = null, sshHosts = null, keyEdit = false;
 const SERVER = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="2" width="9" height="3.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.1"/><rect x="1.5" y="6.5" width="9" height="3.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>';
 const OKI = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M3.8 6.1 5.3 7.6 8.2 4.6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
 function machines() {
-  if (live) return meta.machines;
+  if (live) return meta.machines.map((m) => Object.assign({ sessions: meta.projects.filter((p) => p.machine === m.alias).length }, m));
   return HOSTS.filter((h) => h.sub === 'ssh').map((h) => ({ alias: h.id, name: h.name, status: 'connected', latency_ms: parseInt(h.lat, 10) || 0, sessions: G.S.filter((x) => hostOf(x).id === h.id).length, error: null }));
 }
 const CONNECTION_DOT = { connected: ' sg-dot--done', offline: ' sg-dot--err', connecting: ' sg-dot--pulse' };
@@ -515,24 +555,32 @@ const STATUS_WORD = { connected: 'connected', connecting: 'connecting…', offli
 function renderSettings() {
   const local = G.S.filter((x) => hostOf(x).id === (HOSTS[0] && HOSTS[0].id)).length;
   let h = '<div class="set-in"><header class="set-h"><h2>Settings</h2><button class="sg-tag sg-tag--button" type="button" data-sclose="1" aria-label="Close settings">Esc</button></header>';
-  h += '<section class="set-s"><h3>machines</h3><p class="sg-lead">Your other computers, reached over your own ssh. Overview only reads their agents\' session files; nothing is installed there.</p><div class="mlist">';
-  h += '<div class="mrow"><i class="sg-dot sg-dot--done" aria-hidden="true"></i><div class="mt"><b>This computer</b><span>' + esc((HOSTS[0] && HOSTS[0].name) || 'this computer') + ' · ' + local + (local === 1 ? ' session' : ' sessions') + '</span></div></div>';
+  h += '<section class="set-s"><h3>machines</h3><p class="sg-lead">Your other computers, reached over your own ssh (your config, your keys). Projects can live on them; their terminals and agents run over ssh from here. Nothing is installed there.</p><div class="mlist">';
+  h += '<div class="mrow"><i class="sg-dot sg-dot--done" aria-hidden="true"></i><div class="mt"><b>This computer</b><span>' + esc((HOSTS[0] && HOSTS[0].name) || 'this computer') + ' · ' + (live ? meta.projects.filter((p) => p.machine === 'local').length : local) + ' projects</span></div></div>';
   for (const m of machines()) {
-    const sub = [m.alias !== m.name ? esc(m.alias) : '', STATUS_WORD[m.status] || esc(m.status), m.status === 'connected' && m.latency_ms ? m.latency_ms + ' ms' : '', m.status === 'connected' ? m.sessions + (m.sessions === 1 ? ' session' : ' sessions') : ''].filter(Boolean).join(' · ');
+    const sub = [m.alias !== m.name ? esc(m.alias) : '', STATUS_WORD[m.status] || esc(m.status), m.status === 'connected' && m.latency_ms ? m.latency_ms + ' ms' : '', m.status === 'connected' ? m.sessions + (m.sessions === 1 ? ' project' : ' projects') : ''].filter(Boolean).join(' · ');
     h += '<div class="mrow"><i class="sg-dot' + (CONNECTION_DOT[m.status] || '') + '" aria-hidden="true"></i><div class="mt">' +
       (renaming === m.alias ? '<form data-mrenameform="' + esc(m.alias) + '"><input class="sg-input sg-input--edit" value="' + esc(m.name) + '" aria-label="Name for ' + esc(m.alias) + '" maxlength="40"></form>' : '<b>' + esc(m.name) + '</b>') +
       '<span>' + sub + '</span>' + (m.error && m.status !== 'connected' ? '<span class="merr">' + esc(m.error) + '</span>' : '') + '</div>' +
       '<div class="mact"><button class="sg-btn" type="button" data-mrename="' + esc(m.alias) + '">' + (renaming === m.alias ? 'save' : 'rename') + '</button><button class="sg-btn" type="button" data-mremove="' + esc(m.alias) + '">remove</button></div></div>';
   }
   h += '</div><button class="sg-btn sg-btn--lg" type="button" data-madd="1">Add a machine</button></section>';
-  const l = meta.llm;
-  h += '<section class="set-s"><h3>summaries</h3><p class="sg-lead">A small model reads the end of each session, after anything that looks secret is removed, and writes what was done, what is left and what it needs from you. The key lives in the keychain.</p>' +
-    '<div class="sg-kv"><span class="sg-kv__label">model</span><span class="sg-kv__value">' + esc((l && l.model) || (live ? 'openai/gpt-oss-120b' : 'sample')) + '</span><span class="sg-kv__label">state</span><span class="sg-kv__value">' + (l ? (l.error ? '<span class="sg-tone-err">' + esc(l.error) + '</span>' : l.pending ? 'summarizing ' + l.pending : 'up to date') : 'sample data') + '</span></div></section>';
-  h += '<section class="set-s"><h3>about</h3><div class="sg-kv"><span class="sg-kv__label">version</span><span class="sg-kv__value">Overview ' + esc(meta.version || 'unknown') + '</span><span class="sg-kv__label">reads</span><span class="sg-kv__value">Claude Code and Codex sessions, on this computer and over ssh</span></div></section></div>';
+  const l = meta.llm || {};
+  h += '<section class="set-s"><h3>summaries and tasks</h3><p class="sg-lead">A model reads the end of each agent session, after anything that looks secret is removed, and writes what was done, what is left, what it needs from you, and the tasks it leaves you. Any OpenAI-compatible endpoint works; OpenRouter by default. The key goes to your keychain, never to a file.</p>' +
+    '<div class="sg-kv"><span class="sg-kv__label">state</span><span class="sg-kv__value">' + (!live ? 'sample data' : !l.has_key ? '<span class="sg-tone-wait">no key yet</span>' : l.error ? '<span class="sg-tone-err">' + esc(l.error) + '</span>' : l.pending ? 'summarizing ' + l.pending : 'up to date') + '</span></div>' +
+    (!live || (l.has_key && !keyEdit)
+      ? '<form class="llm-form" data-llm="1"><div class="sg-kv"><span class="sg-kv__label">key</span><span class="sg-kv__value">in your keychain · <button class="sg-link sg-link--underlined" type="button" data-llmkey="1">replace</button></span></div>' +
+        '<label>model<input class="sg-input" name="model" value="' + esc(l.model || 'openai/gpt-oss-120b') + '" spellcheck="false" placeholder="openai/gpt-oss-120b"></label>' +
+        '<details class="llm-more"><summary>endpoint</summary><label><input class="sg-input" name="base_url" value="' + esc(l.base_url || 'https://openrouter.ai/api/v1') + '" spellcheck="false" aria-label="endpoint"></label></details>' +
+        '<div class="row"><button class="sg-btn sg-btn--primary" type="submit">save</button><button class="sg-btn" type="button" data-llmtest="1">test</button><span class="llm-note" id="llm-note"></span></div></form>'
+      : '<form class="llm-form" data-llm="1"><input type="hidden" name="model" value="' + esc(l.model || 'openai/gpt-oss-120b') + '"><input type="hidden" name="base_url" value="' + esc(l.base_url || 'https://openrouter.ai/api/v1') + '">' +
+        '<label>OpenRouter API key<input class="sg-input" name="key" type="password" autocomplete="off" placeholder="sk-or-…" required></label>' +
+        '<div class="row"><button class="sg-btn sg-btn--primary" type="submit">connect</button>' + (l.has_key ? '<button class="sg-btn" type="button" data-llmkey="0">cancel</button>' : '') + '<span class="llm-note" id="llm-note"></span></div></form>') + '</section>';
+  h += '<section class="set-s"><h3>about</h3><div class="sg-kv"><span class="sg-kv__label">version</span><span class="sg-kv__value">Overview ' + esc(meta.version || 'unknown') + '</span><span class="sg-kv__label">runs</span><span class="sg-kv__value">terminals, Claude Code, Codex, Gemini CLI and opencode, on this computer and over ssh, kept alive in the background</span></div></section></div>';
   if (addOpen) {
     const hosts = sshHosts || [];
     h += '<div class="sg-backdrop" data-dclose="1"></div><div class="sg-dialog" role="dialog" aria-label="Add a machine"><header class="set-h"><h3>Add a machine</h3><button class="sg-tag sg-tag--button" type="button" data-dclose="1" aria-label="Close">Esc</button></header>' +
-      '<p class="sg-lead">A workstation, a server, a box at home: Overview reaches it over your ssh and reads its agents\' sessions. Agents there keep running while your laptop sleeps.</p>' +
+      '<p class="sg-lead">A workstation, a server, a box at home: Overview reaches it over your ssh and runs terminals and agents in its folders. It checks the connection before adding it.</p>' +
       '<h4 class="sg-dialog__title">from your ssh config</h4><div class="hlist">' + (sshHosts === null ? '<div class="hrow"><span>reading ~/.ssh/config…</span></div>' : hosts.length ? hosts.map((x) => '<div class="hrow">' + SERVER + '<b>' + esc(x[0]) + '</b><span>' + esc(x[1]) + '</span>' + (x[2] ? '<em class="added">' + OKI + 'added</em>' : '<button class="sg-btn" type="button" data-hadd="' + esc(x[0]) + '">add</button>') + '</div>').join('') : '<div class="hrow"><span>No hosts in ~/.ssh/config.</span></div>') + '</div>' +
       '<h4 class="sg-dialog__title">or type how ssh reaches it</h4><form class="add" data-maddform="1"><input class="sg-input" id="maddi" type="text" placeholder="user@host" aria-label="ssh destination" autocomplete="off" spellcheck="false"><button class="sg-btn sg-btn--lg" type="submit">add</button></form></div>';
   }
@@ -540,19 +588,24 @@ function renderSettings() {
   const ri = setEl.querySelector('.sg-input--edit'); if (ri) { ri.focus(); ri.select(); }
 }
 async function openSettings() { setEl.hidden = false; renderSettings(); setEl.querySelector('[data-sclose]').focus(); }
-function closeSettings() { setEl.hidden = true; addOpen = false; renaming = null; document.getElementById('settings-btn').focus(); }
+function closeSettings() { setEl.hidden = true; addOpen = false; renaming = null; keyEdit = false; document.getElementById('settings-btn').focus(); }
 async function loadHosts() { sshHosts = null; renderSettings(); if (!live) { sshHosts = [['workstation', 'john@192.168.86.23', true], ['192.168.86.34', 'ubuntu@192.168.86.34', false]]; renderSettings(); return; } const r = await act('ssh_hosts'); sshHosts = r.ok ? r.value : []; renderSettings(); }
 async function addMachine(alias) {
   if (!live) { toast('Prototype: would add ' + alias); return; }
+  toast('Connecting to ' + alias + '…');
   const r = await act('machine_add', null, { alias });
-  if (!r.ok) { toast(r.error.replace(/^Error:\s*/, '')); return; }
-  toast('Added ' + alias + ' · connecting…'); await loadHosts(); setTimeout(() => refreshNow(G, null, rebuild).then(() => { if (!setEl.hidden) renderSettings(); }), 2500);
+  if (!r.ok) { toast(r.error); return; }
+  toast('Added ' + alias + ' · ' + (r.value.latency_ms ? r.value.latency_ms + ' ms' : 'connected')); await loadHosts(); await refreshNow(); if (!setEl.hidden) renderSettings();
 }
+/** Settings opened on "add a machine" (from the finder or the add-project dialog). */
+function openAddMachine() { openSettings(); addOpen = true; loadHosts(); }
 document.getElementById('settings-btn').addEventListener('click', () => (setEl.hidden ? openSettings() : closeSettings()));
 setEl.addEventListener('click', async (e) => {
   if (e.target.closest('[data-sclose]')) { closeSettings(); return; }
   if (e.target.closest('[data-dclose]')) { addOpen = false; renderSettings(); return; }
   if (e.target.closest('[data-madd]')) { addOpen = true; loadHosts(); return; }
+  const lk = e.target.closest('[data-llmkey]'); if (lk) { keyEdit = lk.dataset.llmkey === '1'; renderSettings(); if (keyEdit) setEl.querySelector('[name="key"]').focus(); return; }
+  if (e.target.closest('[data-llmtest]')) { const note = document.getElementById('llm-note'); note.innerHTML = '<span class="spinner"></span> testing…'; const r = await act('llm_test'); note.innerHTML = r.ok ? '<span class="sg-tone-done">it answers</span>' : '<span class="sg-tone-err">' + esc(r.error) + '</span>'; return; }
   const ha = e.target.closest('[data-hadd]'); if (ha) { addMachine(ha.getAttribute('data-hadd')); return; }
   const rn = e.target.closest('[data-mrename]'); if (rn) { const a = rn.getAttribute('data-mrename'); if (renaming === a) setEl.querySelector('[data-mrenameform]').requestSubmit(); else { renaming = a; renderSettings(); } return; }
   const rm = e.target.closest('[data-mremove]'); if (rm) {
@@ -566,6 +619,15 @@ setEl.addEventListener('submit', async (e) => {
   e.preventDefault();
   const rf = e.target.closest('[data-mrenameform]'); if (rf) { const a = rf.getAttribute('data-mrenameform'), v = rf.querySelector('input').value.trim(); renaming = null; if (live && v) { const r = await act('machine_rename', null, { alias: a, name: v }); if (!r.ok) toast(r.error); await refreshNow(G, null, rebuild); } renderSettings(); return; }
   if (e.target.closest('[data-maddform]')) { const v = document.getElementById('maddi').value.trim(); if (v) addMachine(v); }
+  const lf = e.target.closest('[data-llm]'); if (lf) {
+    const f = new FormData(lf), note = document.getElementById('llm-note'), withKey = !!f.get('key');
+    note.innerHTML = '<span class="spinner"></span> ' + (withKey ? 'checking the key…' : 'saving…');
+    const r = await act('llm_save', null, { baseUrl: f.get('base_url'), model: f.get('model'), keyText: f.get('key') || null });
+    if (!r.ok) { note.innerHTML = '<span class="sg-tone-err">' + esc(r.error) + '</span>'; return; }
+    keyEdit = false; await refreshNow(); renderSettings();
+    const n2 = document.getElementById('llm-note'); if (n2) n2.innerHTML = '<span class="sg-tone-done">' + (withKey ? 'connected · pick a model and test it' : 'saved') + '</span>';
+    if (withKey) setEl.querySelector('[name="model"]')?.select();
+  }
 });
 setEl.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return; e.stopPropagation();
@@ -595,8 +657,26 @@ zval(); renderAll();
 if (live) {
   // real data: no demo; the tag says live; states update in place, and the world is rebuilt when sessions come or go
   demoBtn.style.display = 'none'; const tag = document.querySelector('.tright .sg-tag'); if (tag) tag.textContent = 'v' + meta.version;
-  watch(G, (s, prev) => { if (s) onStateChange(s, prev); renderAll(); if (!setEl.hidden) renderSettings(); }, () => { rebuild(); if (!setEl.hidden) renderSettings(); });
+  const settingsIdle = () => !setEl.hidden && !(document.activeElement && setEl.contains(document.activeElement) && document.activeElement.matches('input'));
+  watch(G, (s, prev) => { if (s) onStateChange(s, prev); renderAll(); if (settingsIdle()) renderSettings(); }, () => { rebuild(); if (settingsIdle()) renderSettings(); });
 } else setDemo(false);
+// the Overview (today, tasks, the map) is what shows when no project is open
+const overview = (t) => { if (t) showTab(t); requestAnimationFrame(() => { resize(); updateWorkspace(); }); };
+initWorkspace({ toast, overviewTab: () => tab, showOverview: overview, addProject: () => openAddProject(), addTask: (s) => { showOverview(); taskFrom(byId(s.id) || { id: s.id, title: (s.summary && s.summary.title) || s.agent, plot: plotOf(s.project), sum: s.summary }); } });
+initFinder({ toast, openProject, openSession, start: startSession, showOverview: (t) => { showOverview(); overview(t); }, openSettings, addMachine: openAddMachine, addTask: () => { showOverview(); overview('tasks'); const i = pTasks.querySelector('.tk-add input'); if (i) i.focus(); } });
+onSnapshot(() => updateWorkspace());
+document.getElementById('search-btn').addEventListener('click', openPalette);
+// the app's shortcuts. Ctrl+K is also a shell's kill-line, so inside a terminal it is Ctrl+Shift+K
+document.addEventListener('keydown', (e) => {
+  const inTerm = e.target.closest && e.target.closest('.term'), k = e.key.toLowerCase();
+  if (e.ctrlKey && k === 'k' && (e.shiftKey || !inTerm)) { e.preventDefault(); openPalette(); return; }
+  if (e.ctrlKey && e.shiftKey && k === 't') { e.preventDefault(); newTerminal(); return; }
+  if (e.ctrlKey && e.shiftKey && k === 'n') { e.preventDefault(); openAddProject(); return; }
+  if (e.ctrlKey && e.shiftKey && k === 'p') { e.preventDefault(); togglePanel(); return; }
+  if (e.ctrlKey && e.shiftKey && k === 'w') { e.preventDefault(); closeActive(); return; }
+  if (e.ctrlKey && (e.key === 'PageDown' || e.key === 'PageUp')) { e.preventDefault(); cycle(e.key === 'PageDown' ? 1 : -1); return; }
+  if (e.ctrlKey && e.shiftKey && /^Digit[1-9]$/.test(e.code)) { e.preventDefault(); showIndex(+e.code.slice(5) - 1); }
+}, true);
 requestAnimationFrame(frame);
 { const j = (location.hash.match(/jump=(\w+)/) || [])[1]; if (j) setTimeout(() => { const b = pBrief.querySelector('[data-jump="' + j + '"]'); if (b) b.click(); const g = document.getElementById('g-' + j); if (g) g.scrollIntoView({ block: 'start' }); }, 300); }   // #jump=<group> (for screenshots)
 { const t = (location.hash.match(/tab=(\w+)/) || [])[1]; if (t && TABS[t]) showTab(t); const p = (location.hash.match(/proj=([\w-]+)/) || [])[1]; if (p) { openProj = p; renderProjects(); } }   // #tab=<tab>&proj=<id> (for screenshots)
