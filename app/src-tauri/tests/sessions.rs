@@ -1,5 +1,6 @@
 // A session's whole life through the real executable in holder mode, with a stand-in `claude` on PATH.
 use overview_core::hold::{frame, INPUT, KILL};
+use overview_core::model::State;
 use overview_core::owned::{self, Launcher, Project};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -43,7 +44,13 @@ fn a_session_starts_survives_its_client_ends_and_resumes() {
     let fake = bin.join("claude");
     std::fs::write(
         &fake,
-        "#!/bin/sh\necho \"args: $*\"\nwhile read line; do echo \"you said $line\"; done\n",
+        concat!(
+            "#!/bin/sh\necho \"args: $*\"\n",
+            "while read line; do echo \"you said $line\"\n",
+            // what its hook does when it asks the owner for permission
+            "[ \"$line\" = ask ] && printf '\\033]7777;overview;wait\\007' > \"$OVERVIEW_TTY\"\n",
+            "done\n",
+        ),
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -76,6 +83,11 @@ fn a_session_starts_survives_its_client_ends_and_resumes() {
     assert!(
         seen.contains(&format!("args: --session-id {}", m.id)),
         "{seen:?}"
+    );
+    c.write_all(&frame(INPUT, b"ask\n")).unwrap();
+    assert!(
+        wait_for(|| owned::list(&root, &home)[0].hook == Some(State::Wait)),
+        "the agent's hook did not reach the session list"
     );
 
     c.write_all(&frame(KILL, &[])).unwrap();

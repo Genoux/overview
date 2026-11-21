@@ -32,6 +32,56 @@ pub fn socket(dir: &Path) -> PathBuf {
 pub fn exit_file(dir: &Path) -> PathBuf {
     dir.join("exit")
 }
+/// The last state the agent's own hooks reported: `run`, `wait` or `done`.
+pub fn hook_file(dir: &Path) -> PathBuf {
+    dir.join("hook")
+}
+
+/// What a hook prints to the agent's terminal (`OVERVIEW_TTY`): `ESC ] 7777 ; overview ; <event> BEL`. Terminals
+/// ignore an OSC they do not know, so it never shows.
+const HOOK: &[u8] = b"\x1b]7777;overview;";
+pub const HOOK_EVENTS: [&str; 3] = ["run", "wait", "done"];
+/// How far after the marker an event's BEL may come; longer than any event, so a stray marker is not waited on.
+const EVENT_MAX: usize = 16;
+
+/// The last known hook event in `chunk`. `carry` keeps an event cut off at the end of one read for the next.
+fn hook_event(carry: &mut Vec<u8>, chunk: &[u8]) -> Option<&'static str> {
+    let mut data = std::mem::take(carry);
+    data.extend_from_slice(chunk);
+    let mut last = None;
+    let mut from = 0;
+    while let Some(at) = data[from..].windows(HOOK.len()).position(|w| w == HOOK) {
+        let start = from + at + HOOK.len();
+        match data[start..]
+            .iter()
+            .take(EVENT_MAX)
+            .position(|&b| b == 0x07)
+        {
+            Some(len) => {
+                let event = &data[start..start + len];
+                last = HOOK_EVENTS
+                    .into_iter()
+                    .find(|e| e.as_bytes() == event)
+                    .or(last);
+                from = start + len + 1;
+            }
+            // the read ended inside an event: finish it with the next read
+            None if data.len() - start < EVENT_MAX => {
+                *carry = data[from + at..].to_vec();
+                return last;
+            }
+            // not one of ours: skip it and keep looking
+            None => from = start,
+        }
+    }
+    let tail = data.len().saturating_sub(HOOK.len() - 1).max(from);
+    if let Some(esc) = data[tail..].iter().rposition(|&b| b == 0x1b) {
+        if HOOK.starts_with(&data[tail + esc..]) {
+            *carry = data[tail + esc..].to_vec();
+        }
+    }
+    last
+}
 
 /// A copy of a session's screen kept from the output a client receives: what the agent shows, as text. Some agents
 /// write no transcript (a Claude Code started inside another Claude Code session keeps none), so the screen is the
@@ -123,6 +173,11 @@ pub fn run(dir: &Path, cwd: &Path, argv: &[String]) -> std::io::Result<()> {
     cmd.cwd(cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    // hooks run without a terminal of their own, so they reach this one by its path
+    if let Some(tty) = pair.master.tty_name() {
+        cmd.env("OVERVIEW_TTY", tty);
+    }
+    let _ = std::fs::remove_file(hook_file(dir));
     let mut child = pair.slave.spawn_command(cmd).map_err(io)?;
     drop(pair.slave);
     let killer: Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>> =
@@ -155,9 +210,13 @@ pub fn run(dir: &Path, cwd: &Path, argv: &[String]) -> std::io::Result<()> {
     }
 
     let mut buf = [0u8; 16 * 1024];
+    let mut carry = Vec::new();
     while let Ok(n) = output.read(&mut buf) {
         if n == 0 {
             break;
+        }
+        if let Some(event) = hook_event(&mut carry, &buf[..n]) {
+            let _ = std::fs::write(hook_file(dir), event);
         }
         let mut s = screen.lock().unwrap();
         s.parser.process(&buf[..n]);
@@ -314,6 +373,50 @@ mod tests {
         assert_eq!(std::fs::read_to_string(exit_file(&dir)).unwrap(), "0");
         assert!(!socket(&dir).exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_agent_hook_reports_its_state_through_the_terminal() {
+        let dir = std::env::temp_dir().join(format!("overview-hook-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // what a hook does: it has no terminal of its own, so it writes to the agent's by path
+        let script = r#"printf '\033]7777;overview;wait\007' > "$OVERVIEW_TTY"; read line"#;
+        let argv = ["sh", "-c", script].map(String::from);
+        let d = dir.clone();
+        let holder = std::thread::spawn(move || run(&d, Path::new("/"), &argv));
+        assert!(wait_for(
+            || std::fs::read_to_string(hook_file(&dir)).is_ok_and(|e| e == "wait")
+        ));
+
+        let mut c = UnixStream::connect(socket(&dir)).unwrap();
+        c.write_all(&frame(INPUT, b"\n")).unwrap();
+        holder.join().unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_hook_event_split_across_reads_is_still_seen() {
+        let mut carry = Vec::new();
+        assert_eq!(hook_event(&mut carry, b"text\x1b]7777;over"), None);
+        assert_eq!(hook_event(&mut carry, b"view;done\x07more"), Some("done"));
+        assert!(carry.is_empty());
+        // only the events Overview knows count, the last one in a read wins
+        assert_eq!(hook_event(&mut carry, b"\x1b]7777;overview;nope\x07"), None);
+        // a marker without its end does not hide a real event after it
+        assert_eq!(
+            hook_event(
+                &mut carry,
+                b"\x1b]7777;overview;xxxxxxxxxxxxxxxxxxxxxxxx\x1b]7777;overview;done\x07"
+            ),
+            Some("done")
+        );
+        assert_eq!(
+            hook_event(
+                &mut carry,
+                b"\x1b]7777;overview;run\x07\x1b]7777;overview;wait\x07"
+            ),
+            Some("wait")
+        );
     }
 
     #[test]

@@ -60,6 +60,8 @@ pub struct Owned {
     pub live: bool,
     /// What the transcript says, once the agent has written one.
     pub session: Option<Session>,
+    /// What the agent's own hooks last reported while it runs. It wins over the transcript, which lags behind it.
+    pub hook: Option<State>,
 }
 
 fn now() -> u64 {
@@ -112,6 +114,26 @@ fn is_live(dir: &Path) -> bool {
     hold::socket(dir).exists() && !hold::exit_file(dir).exists()
 }
 
+/// Claude Code's hooks for this one launch (`--settings` adds to the owner's own settings, it changes no file): each
+/// reports the agent's state to the holder through the agent's terminal, which is how it also works over ssh.
+fn claude_hooks() -> String {
+    let hook = |state: &str| {
+        serde_json::json!({ "hooks": [{ "type": "command", "command": format!(
+            r#"[ -z "$OVERVIEW_TTY" ] || printf '\033]7777;overview;{state}\007' 2>/dev/null > "$OVERVIEW_TTY"; true"#
+        ) }] })
+    };
+    let mut wait = hook("wait");
+    wait["matcher"] = "permission_prompt".into();
+    serde_json::json!({ "hooks": {
+        "UserPromptSubmit": [hook("run")],
+        "PreToolUse": [hook("run")],
+        "PostToolUse": [hook("run")],
+        "Notification": [wait],
+        "Stop": [hook("done")],
+    } })
+    .to_string()
+}
+
 /// The agent's own command line: a new session, or the agent's own resume when it has something to resume.
 /// Empty for `TERMINAL`: the owner's shell.
 fn agent_line(m: &Meta, resume: bool) -> Result<Vec<String>, String> {
@@ -120,8 +142,16 @@ fn agent_line(m: &Meta, resume: bool) -> Result<Vec<String>, String> {
     let has_transcript = m.transcript.is_some() || m.machine != LOCAL;
     Ok(match (m.agent.as_str(), m.agent_id.as_deref()) {
         (TERMINAL, _) => vec![],
-        ("claude", Some(id)) if resume && has_transcript => words(&["claude", "--resume", id]),
-        ("claude", _) => words(&["claude", "--session-id", &m.id]),
+        ("claude", Some(id)) if resume && has_transcript => {
+            words(&["claude", "--resume", id, "--settings", &claude_hooks()])
+        }
+        ("claude", _) => words(&[
+            "claude",
+            "--session-id",
+            &m.id,
+            "--settings",
+            &claude_hooks(),
+        ]),
         ("codex", Some(id)) if resume => words(&["codex", "resume", id]),
         (a, _) if machines::AGENTS.contains(&a) => words(&[a]),
         (other, _) => return Err(format!("unsupported agent: {other}")),
@@ -151,7 +181,11 @@ pub fn argv(m: &Meta, resume: bool) -> Result<Vec<String>, String> {
             sh_quote(&format!("exec {}", quoted.join(" ")))
         )
     };
-    let remote = format!("cd {} && {shell}", cd_target(&m.cwd));
+    // the hooks of an agent on that machine write to its own terminal there, which ssh carries back to the holder
+    let remote = format!(
+        r#"cd {} && {{ tty -s && export OVERVIEW_TTY="$(tty)"; {shell}; }}"#,
+        cd_target(&m.cwd)
+    );
     Ok([
         "ssh",
         "-t",
@@ -321,14 +355,23 @@ pub fn list(root: &Path, home: &Path) -> Vec<Owned> {
                 }
             }
             let live = is_live(dir);
-            let session = m
+            let hook = live.then(|| hook_state(dir)).flatten();
+            let mut session = m
                 .transcript
                 .as_deref()
                 .and_then(|t| read(m, Path::new(t), live));
+            // Claude Code fires no hook when the owner interrupts a turn, but writes it to the transcript, so the
+            // newer of the two knows the state
+            if let (Some(s), Some((state, at))) = (session.as_mut(), hook) {
+                if at >= s.updated {
+                    s.state = state;
+                }
+            }
             Owned {
                 meta: m.clone(),
                 live,
                 session,
+                hook: hook.map(|(state, _)| state),
             }
         })
         .collect();
@@ -341,6 +384,25 @@ pub fn list(root: &Path, home: &Path) -> Vec<Owned> {
         )
     });
     out
+}
+
+/// The hook's last state and when it came, in Unix seconds.
+fn hook_state(dir: &Path) -> Option<(State, u64)> {
+    let path = hold::hook_file(dir);
+    let state = match std::fs::read_to_string(&path).ok()?.as_str() {
+        "run" => State::Run,
+        "wait" => State::Wait,
+        "done" => State::Done,
+        _ => return None,
+    };
+    let at = std::fs::metadata(&path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some((state, at))
 }
 
 fn read(m: &Meta, path: &Path, live: bool) -> Option<Session> {
@@ -432,11 +494,21 @@ mod tests {
         m.agent_id = Some("c1".into());
         assert_eq!(argv(&m, true).unwrap(), ["codex", "resume", "c1"]);
         m.agent = "claude".into();
-        assert_eq!(argv(&m, false).unwrap(), ["claude", "--session-id", "a"]);
+        let hooks = claude_hooks();
+        assert_eq!(
+            argv(&m, false).unwrap(),
+            ["claude", "--session-id", "a", "--settings", &hooks]
+        );
         // nothing typed yet: no transcript, so a resume starts it again under the same id
-        assert_eq!(argv(&m, true).unwrap(), ["claude", "--session-id", "a"]);
+        assert_eq!(
+            argv(&m, true).unwrap(),
+            ["claude", "--session-id", "a", "--settings", &hooks]
+        );
         m.transcript = Some("/t.jsonl".into());
-        assert_eq!(argv(&m, true).unwrap(), ["claude", "--resume", "c1"]);
+        assert_eq!(
+            argv(&m, true).unwrap(),
+            ["claude", "--resume", "c1", "--settings", &hooks]
+        );
         assert_eq!(argv(&meta("gemini", LOCAL), true).unwrap(), ["gemini"]);
         assert!(argv(&meta("rm", LOCAL), false).is_err());
     }
@@ -449,12 +521,17 @@ mod tests {
             ["ssh", "-t", "-o", "ServerAliveInterval=15", "--", "box"]
         );
         assert!(
-            line[6].starts_with(r#"cd "$HOME"/'w x' && exec "${SHELL:-sh}" -lic "#),
+            line[6].starts_with(
+                r#"cd "$HOME"/'w x' && { tty -s && export OVERVIEW_TTY="$(tty)"; exec "${SHELL:-sh}" -lic "#
+            ),
             "{}",
             line[6]
         );
         let shell = argv(&meta(TERMINAL, "box"), false).unwrap();
-        assert_eq!(shell[6], r#"cd "$HOME"/'w x' && exec "${SHELL:-sh}" -l"#);
+        assert_eq!(
+            shell[6],
+            r#"cd "$HOME"/'w x' && { tty -s && export OVERVIEW_TTY="$(tty)"; exec "${SHELL:-sh}" -l; }"#
+        );
         assert!(argv(&meta(TERMINAL, "-oProxyCommand=x"), false).is_err());
     }
 
@@ -462,14 +539,117 @@ mod tests {
     fn a_remote_command_line_survives_the_remote_shell() {
         // the login shell's -c argument, once the remote shell has unquoted it, runs the agent's own words
         let line = argv(&meta("claude", "box"), false).unwrap();
-        let inner = line[6].split(" -lic ").nth(1).unwrap();
+        let inner = line[6]
+            .split(" -lic ")
+            .nth(1)
+            .unwrap()
+            .strip_suffix("; }")
+            .unwrap();
         let out = std::process::Command::new("sh")
             .args(["-c", &format!("set -- {inner}; printf '%s' \"$1\"")])
             .output()
             .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            "exec 'claude' '--session-id' 'a'"
+        assert!(
+            String::from_utf8_lossy(&out.stdout)
+                .starts_with("exec 'claude' '--session-id' 'a' '--settings' '{"),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
         );
+    }
+
+    #[test]
+    fn every_claude_hook_reports_a_state_overview_knows() {
+        let settings: serde_json::Value = serde_json::from_str(&claude_hooks()).unwrap();
+        let tty = std::env::temp_dir().join(format!("overview-hooks-test-{}", std::process::id()));
+        let expected = [
+            ("UserPromptSubmit", "run"),
+            ("PreToolUse", "run"),
+            ("PostToolUse", "run"),
+            ("Notification", "wait"),
+            ("Stop", "done"),
+        ];
+        for (event, state) in expected {
+            let command = settings["hooks"][event][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap_or_else(|| panic!("no {event} hook"));
+            let status = std::process::Command::new("sh")
+                .args(["-c", command])
+                .env("OVERVIEW_TTY", &tty)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{event}");
+            assert_eq!(
+                std::fs::read(&tty).unwrap(),
+                format!("\x1b]7777;overview;{state}\x07").as_bytes(),
+                "{event}"
+            );
+        }
+        // only a question for permission waits on the owner, not every notification
+        assert_eq!(
+            settings["hooks"]["Notification"][0]["matcher"],
+            "permission_prompt"
+        );
+        // outside Overview, or with the terminal gone, a hook neither fails nor complains
+        let out = std::process::Command::new("sh")
+            .args([
+                "-c",
+                settings["hooks"]["Stop"][0]["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap(),
+            ])
+            .env("OVERVIEW_TTY", "/nonexistent/tty")
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty());
+        std::fs::remove_file(&tty).unwrap();
+    }
+
+    #[test]
+    fn a_hook_wins_only_while_it_is_newer_than_the_transcript() {
+        let root =
+            std::env::temp_dir().join(format!("overview-precedence-test-{}", std::process::id()));
+        let dir = root.join("a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = root.join("t.jsonl");
+        std::fs::write(
+            &transcript,
+            concat!(
+                r#"{"type":"user","cwd":"/w","sessionId":"s1","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut m = meta("claude", LOCAL);
+        m.transcript = Some(transcript.to_string_lossy().into_owned());
+        save(&dir, &m).unwrap();
+        std::fs::write(hold::socket(&dir), "").unwrap();
+        std::fs::write(hold::hook_file(&dir), "run").unwrap();
+        let at = |path: &Path, secs: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap()
+        };
+        let state = || owned_state(&list(&root, &root)[0]);
+
+        // the hook came after the transcript's last line: the agent is at work again
+        let now = now();
+        at(&transcript, now - 20);
+        at(&hold::hook_file(&dir), now - 10);
+        assert_eq!(state(), Some(State::Run));
+        // Esc fires no hook but writes to the transcript: the transcript knows better now
+        at(&transcript, now);
+        assert_eq!(state(), Some(State::Done));
+
+        std::fs::remove_file(hold::socket(&dir)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn owned_state(o: &Owned) -> Option<State> {
+        o.session.as_ref().map(|s| s.state)
     }
 }

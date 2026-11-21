@@ -139,6 +139,7 @@ fn view(o: Owned, summaries: &BTreeMap<String, Cached>) -> View {
         project: o.meta.project,
         state: match &s {
             Some(s) => state_name(s.state),
+            None if o.live && o.hook.is_some() => state_name(o.hook.unwrap()),
             // read from its screen: it was summarized only once the screen stood still, so it is waiting for you
             None if o.live && drawing(&o.meta.id) => "run".into(),
             None if o.live && summaries.contains_key(&o.meta.id) => "done".into(),
