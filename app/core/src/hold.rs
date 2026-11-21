@@ -315,4 +315,35 @@ mod tests {
         assert!(!socket(&dir).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn a_client_that_stops_reading_does_not_freeze_the_agent() {
+        let dir = std::env::temp_dir().join(format!("overview-stall-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // far more output than a socket buffer holds, so a client that never reads stalls the writer
+        let script = "head -c 4000000 /dev/zero | tr '\\0' x; echo; read line; echo got:$line";
+        let argv = ["sh", "-c", script].map(String::from);
+        let d = dir.clone();
+        let holder = std::thread::spawn(move || run(&d, Path::new("/"), &argv));
+        assert!(wait_for(|| socket(&dir).exists()));
+
+        let _stalled = UnixStream::connect(socket(&dir)).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let mut c = UnixStream::connect(socket(&dir)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        c.write_all(&frame(INPUT, b"hello\n")).unwrap();
+        let mut seen = String::new();
+        let mut buf = [0u8; 64 * 1024];
+        while !seen.contains("got:hello") {
+            let n = c
+                .read(&mut buf)
+                .expect("the agent froze behind a client that stopped reading");
+            assert!(n > 0, "the holder closed the stream early");
+            let tail = seen.len().saturating_sub(16);
+            seen = format!("{}{}", &seen[tail..], String::from_utf8_lossy(&buf[..n]));
+        }
+
+        holder.join().unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
