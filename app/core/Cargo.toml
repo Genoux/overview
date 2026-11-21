@@ -2,15 +2,11 @@
 name = "overview-core"
 version.workspace = true
 edition.workspace = true
-description = "Reads coding-agent sessions (Claude Code, Codex, ...) from disk into one normalized shape. Read-only."
+description = "Runs coding-agent sessions in holders it owns and reads their transcripts into one normalized shape."
 publish = false
 
 [lib]
 path = "src/lib.rs"
-
-[[bin]]
-name = "overview-probe"
-path = "src/bin/probe.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -18,3 +14,5 @@ serde_json = "1"
 regex = "1"
 ureq = { version = "2", features = ["json"] }
 base64 = "0.22"
+portable-pty = "0.9"
+vt100 = "0.15"
