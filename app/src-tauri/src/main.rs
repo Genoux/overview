@@ -1,51 +1,46 @@
-// Overview app: a window showing the map (web/), fed by the core scan of this machine's agent sessions and, over the
-// owner's own ssh, of their other machines. It never types into a session. The actions it offers are the owner's own:
-// go to a session (bring its window forward, or resume it), show its folder, close it (end an idle agent and hide it).
-// Every action takes a session id and looks the session up in a fresh scan, so the page cannot pass a path or a command.
+// Overview app: starts coding-agent sessions, keeps each one alive in a holder of its own (the same executable in
+// holder mode, see `overview_core::hold`), shows their terminals, and summarizes where each project stands.
+// Every action takes a session id that Overview created, so the page can never pass a path or a command to run.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use overview_core::model::{Session, State};
-use overview_core::remote::{self, Remote};
-use overview_core::summary::{self, Endpoint, Summary};
+use base64::Engine;
+use overview_core::hold;
+use overview_core::machines::{self, LOCAL};
+use overview_core::model::State;
+use overview_core::owned::{self, Launcher, Owned, Project};
+use overview_core::summary::{self, Brief, Endpoint, Summary};
+use overview_core::tasks::{Book, Task, PRIORITIES};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+use tauri::ipc::Channel;
 use tauri::Manager;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// A session as the page sees it: the core session plus its summary, if one is ready.
-#[derive(Serialize)]
-struct View {
-    #[serde(flatten)]
-    session: Session,
-    summary: Option<Summary>,
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
-
-#[derive(Serialize)]
-struct Snapshot {
-    version: &'static str,
-    /// This machine's short name, shown on its island.
-    host: String,
-    /// The home folder, so the page can show paths as ~/...
-    home: String,
-    sessions: Vec<View>,
-    /// The owner's other machines and how each is doing.
-    machines: Vec<MachineView>,
-    /// How many sessions are hidden (closed or cleared).
-    archived: usize,
-    /// The summarizer: which model, and the last problem if any (no key, no network, ...).
-    llm: LlmStatus,
-}
-
-#[derive(Serialize, Clone, Default)]
-struct LlmStatus {
-    model: String,
-    error: Option<String>,
-    pending: usize,
+fn hostname() -> String {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        overview_core::procs::program("hostname")
+            .arg("-s")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "this computer".into())
+    })
+    .clone()
 }
 
 fn home() -> PathBuf {
@@ -53,37 +48,165 @@ fn home() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_default()
 }
-fn hostname() -> String {
-    overview_core::procs::program("hostname")
-        .arg("-s")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "this computer".into())
-}
 
-/* ---------------- app data: small JSON files in the app's data folder ---------------- */
-fn data_file(app: &tauri::AppHandle, name: &str) -> Option<PathBuf> {
-    app.path().app_data_dir().ok().map(|d| d.join(name))
+/* ---------------- app data: small JSON files and the sessions folder ---------------- */
+fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+fn sessions_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let d = data_dir(app)?.join("sessions");
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    Ok(d)
 }
 fn load<T: for<'a> Deserialize<'a> + Default>(app: &tauri::AppHandle, name: &str) -> T {
-    data_file(app, name)
-        .and_then(|p| std::fs::read_to_string(p).ok())
+    data_dir(app)
+        .ok()
+        .and_then(|d| std::fs::read_to_string(d.join(name)).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
 }
 fn store<T: Serialize>(app: &tauri::AppHandle, name: &str, v: &T) -> Result<(), String> {
-    let p = data_file(app, name).ok_or("no app data folder")?;
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(p, serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())
+    let d = data_dir(app)?;
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    std::fs::write(d.join(name), serde_json::to_string_pretty(v).unwrap())
+        .map_err(|e| e.to_string())
 }
 
-/// Sessions hidden from Overview (closed or cleared). Their files stay untouched: the agent's history and resume keep working.
-fn archived(app: &tauri::AppHandle) -> BTreeSet<String> {
-    load(app, "archive.json")
+/* ---------------- starting holders ---------------- */
+/// The owner's PATH as their login shell sets it: an app opened from the desktop gets a bare PATH that may not
+/// reach `claude` or `codex` (installed under ~/.local/bin, Homebrew, npm...).
+fn user_path() -> Option<String> {
+    static PATH: OnceLock<Option<String>> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty())?;
+        let out = overview_core::procs::program(&shell)
+            .args(["-lic", "printf '\\n%s' \"$PATH\""])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        // an interactive shell may print a greeting first: the PATH is the last line
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.lines()
+            .last()
+            .map(str::to_string)
+            .filter(|p| !p.is_empty())
+    })
+    .clone()
+}
+
+/// The holder runs this executable. An AppImage runs from a mount that goes away when its process ends, so a holder
+/// starts the AppImage itself and gets a mount of its own.
+fn launcher() -> Result<Launcher, String> {
+    let exe = match std::env::var_os("APPIMAGE") {
+        Some(a) => PathBuf::from(a),
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
+    Ok(Launcher {
+        exe,
+        path: user_path(),
+    })
+}
+
+/* ---------------- what the page sees ---------------- */
+#[derive(Serialize)]
+struct View {
+    id: String,
+    /// "terminal", or the agent.
+    agent: String,
+    /// The project's id.
+    project: String,
+    started: u64,
+    /// Its terminal can be opened.
+    live: bool,
+    /// "new" (started, nothing written yet), or the transcript's state: run, wait, done, err, idle.
+    state: String,
+    title: Option<String>,
+    branch: Option<String>,
+    waiting_on: Option<String>,
+    last_prompt: Option<String>,
+    last_reply: Option<String>,
+    updated: u64,
+    summary: Option<Summary>,
+}
+
+fn state_name(s: State) -> String {
+    format!("{s:?}").to_lowercase()
+}
+
+fn view(o: Owned, summaries: &BTreeMap<String, Cached>) -> View {
+    let s = o.session;
+    View {
+        project: o.meta.project,
+        state: match &s {
+            Some(s) => state_name(s.state),
+            // read from its screen: it was summarized only once the screen stood still, so it is waiting for you
+            None if o.live && drawing(&o.meta.id) => "run".into(),
+            None if o.live && summaries.contains_key(&o.meta.id) => "done".into(),
+            None if o.live => "new".into(),
+            None => "done".into(),
+        },
+        title: s.as_ref().and_then(|s| s.title.clone()),
+        branch: s.as_ref().and_then(|s| s.branch.clone()),
+        waiting_on: s.as_ref().and_then(|s| s.waiting_on.clone()),
+        last_prompt: s.as_ref().and_then(|s| s.last_prompt.clone()),
+        last_reply: s.as_ref().and_then(|s| s.last_reply.clone()),
+        updated: s.as_ref().map(|s| s.updated).unwrap_or(o.meta.started),
+        summary: summaries.get(&o.meta.id).map(|c| c.summary.clone()),
+        id: o.meta.id,
+        agent: o.meta.agent,
+        started: o.meta.started,
+        live: o.live,
+    }
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    version: &'static str,
+    /// This computer's short name.
+    host: String,
+    home: String,
+    projects: Vec<Project>,
+    sessions: Vec<View>,
+    machines: Vec<MachineView>,
+    tasks: Vec<Task>,
+    /// Where each project stands, by project id, as the model last said.
+    briefs: BTreeMap<String, ProjectBrief>,
+    llm: LlmStatus,
+}
+
+#[tauri::command(async)]
+fn sessions(app: tauri::AppHandle) -> Result<Snapshot, String> {
+    let root = sessions_dir(&app)?;
+    let summaries = cache(&app).lock().unwrap().clone();
+    Ok(Snapshot {
+        version: VERSION,
+        home: home().to_string_lossy().into_owned(),
+        host: hostname(),
+        projects: load(&app, "projects.json"),
+        machines: machine_views(&app),
+        tasks: load::<Book>(&app, "tasks.json").normalized().tasks,
+        briefs: load(&app, "briefs.json"),
+        sessions: owned::list(&root, &home())
+            .into_iter()
+            .map(|o| view(o, &summaries))
+            .collect(),
+        llm: llm_status(&app),
+    })
+}
+
+/* ---------------- the owner's actions ---------------- */
+/* ---------------- projects: a folder on this computer or on an ssh machine ---------------- */
+fn project(app: &tauri::AppHandle, id: &str) -> Result<Project, String> {
+    let all: Vec<Project> = load(app, "projects.json");
+    all.into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| "no such project".into())
+}
+
+/// The folders in `path` on `machine` ("~" is that machine's home).
+#[tauri::command(async)]
+fn browse(machine: String, path: String) -> Result<machines::Listing, String> {
+    machines::browse(&machine, &path)
 }
 
 /* ---------------- machines: the owner's other computers, reached over their ssh ---------------- */
@@ -98,178 +221,79 @@ struct MachineCfg {
 struct MachineView {
     alias: String,
     name: String,
+    /// "connecting", "connected" or "offline".
     status: String,
     error: Option<String>,
     latency_ms: u64,
-    sessions: usize,
 }
 
-#[derive(Default, Clone)]
-struct MachineState {
-    status: String,
-    error: Option<String>,
-    latency_ms: u64,
-    sessions: Vec<Session>,
+/// What the last ping of a machine said: (connected, latency in ms, error).
+type Ping = (bool, u64, Option<String>);
+fn pings() -> &'static Mutex<HashMap<String, Ping>> {
+    static P: OnceLock<Mutex<HashMap<String, Ping>>> = OnceLock::new();
+    P.get_or_init(Default::default)
 }
 
-static MACHINES: OnceLock<Mutex<BTreeMap<String, MachineState>>> = OnceLock::new();
-static KICK: AtomicBool = AtomicBool::new(false);
-fn machines_state() -> &'static Mutex<BTreeMap<String, MachineState>> {
-    MACHINES.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-/// Every 10 seconds (or right after a machine is added), each machine is refreshed in parallel. Only changed files travel.
-fn remote_worker(app: tauri::AppHandle) {
-    let cache_root = app
-        .path()
-        .app_cache_dir()
-        .map(|d| d.join("machines"))
-        .unwrap_or_else(|_| std::env::temp_dir().join("overview-machines"));
-    let mut remotes: HashMap<String, Remote> = HashMap::new();
-    loop {
-        let cfg: Vec<MachineCfg> = load(&app, "machines.json");
-        remotes.retain(|a, _| cfg.iter().any(|m| &m.alias == a));
-        machines_state()
-            .lock()
-            .unwrap()
-            .retain(|a, _| cfg.iter().any(|m| &m.alias == a));
-        for m in &cfg {
-            if !remotes.contains_key(&m.alias) {
-                match Remote::new(&m.alias, &cache_root) {
-                    Ok(r) => {
-                        remotes.insert(m.alias.clone(), r);
-                        machines_state()
-                            .lock()
-                            .unwrap()
-                            .entry(m.alias.clone())
-                            .or_insert(MachineState {
-                                status: "connecting".into(),
-                                ..Default::default()
-                            });
-                    }
-                    Err(e) => {
-                        machines_state().lock().unwrap().insert(
-                            m.alias.clone(),
-                            MachineState {
-                                status: "offline".into(),
-                                error: Some(e),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        std::thread::scope(|sc| {
-            for (alias, r) in remotes.iter_mut() {
-                sc.spawn(move || {
-                    let res = r.collect();
-                    let mut st = machines_state().lock().unwrap();
-                    let e = st.entry(alias.clone()).or_default();
-                    match res {
-                        Ok(c) => {
-                            e.status = "connected".into();
-                            e.error = None;
-                            e.latency_ms = c.latency_ms;
-                            e.sessions = c.sessions;
-                        }
-                        Err(err) => {
-                            e.status = "offline".into();
-                            e.error = Some(err);
-                        }
-                    }
-                });
-            }
-        });
-        for _ in 0..40 {
-            if KICK.swap(false, Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    }
-}
-
-/// Every session Overview knows: this machine's, then each connected machine's last refresh.
-fn all_sessions() -> Vec<Session> {
-    let mut all = overview_core::scan(&home());
-    for st in machines_state().lock().unwrap().values() {
-        all.extend(st.sessions.iter().cloned());
-    }
-    all
-}
-fn find(id: &str) -> Result<Session, String> {
-    all_sessions()
-        .into_iter()
-        .find(|s| s.id == id)
-        .ok_or_else(|| format!("no session {id}"))
-}
-
-#[tauri::command]
-fn sessions(app: tauri::AppHandle) -> Snapshot {
-    let hidden = archived(&app);
-    let all = all_sessions();
-    let archived_count = all.iter().filter(|s| hidden.contains(&s.id)).count();
-    let cache = CACHE
-        .get_or_init(|| Mutex::new(BTreeMap::new()))
+fn ping(alias: &str) {
+    let t = std::time::Instant::now();
+    let r = machines::run(alias, "true\n", Duration::from_secs(10));
+    let ms = t.elapsed().as_millis() as u64;
+    pings()
         .lock()
         .unwrap()
-        .clone();
-    let views = all
-        .into_iter()
-        .filter(|s| !hidden.contains(&s.id))
-        .map(|s| {
-            let summary = cache.get(&s.id).map(|c| c.summary.clone());
-            View {
-                session: s,
-                summary,
-            }
-        })
-        .collect();
-    let cfg: Vec<MachineCfg> = load(&app, "machines.json");
-    let st = machines_state().lock().unwrap().clone();
-    let machines = cfg
-        .iter()
+        .insert(alias.into(), (r.is_ok(), ms, r.err()));
+}
+
+fn machine_views(app: &tauri::AppHandle) -> Vec<MachineView> {
+    let cfg: Vec<MachineCfg> = load(app, "machines.json");
+    let p = pings().lock().unwrap();
+    cfg.into_iter()
         .map(|m| {
-            let s = st.get(&m.alias).cloned().unwrap_or(MachineState {
-                status: "connecting".into(),
-                ..Default::default()
-            });
+            let (status, latency_ms, error) = match p.get(&m.alias) {
+                None => ("connecting".to_string(), 0, None),
+                Some((true, ms, _)) => ("connected".to_string(), *ms, None),
+                Some((false, _, e)) => ("offline".to_string(), 0, e.clone()),
+            };
             MachineView {
-                alias: m.alias.clone(),
                 name: if m.name.is_empty() {
                     m.alias.clone()
                 } else {
-                    m.name.clone()
+                    m.name
                 },
-                status: s.status,
-                error: s.error,
-                latency_ms: s.latency_ms,
-                sessions: s.sessions.len(),
+                alias: m.alias,
+                status,
+                error,
+                latency_ms,
             }
         })
-        .collect();
-    let llm = STATUS
-        .get_or_init(|| Mutex::new(LlmStatus::default()))
-        .lock()
-        .unwrap()
-        .clone();
-    Snapshot {
-        version: VERSION,
-        host: hostname(),
-        home: home().to_string_lossy().to_string(),
-        sessions: views,
-        machines,
-        archived: archived_count,
-        llm,
+        .collect()
+}
+
+/// Every 30 seconds: is each machine reachable, and how fast.
+fn pinger(app: tauri::AppHandle) {
+    loop {
+        let cfg: Vec<MachineCfg> = load(&app, "machines.json");
+        for m in cfg {
+            ping(&m.alias);
+        }
+        std::thread::sleep(Duration::from_secs(30));
     }
 }
 
-/// The hosts in ~/.ssh/config, each marked when it is already added.
+/// This computer and the machines the owner added: where a project can live.
+#[tauri::command]
+fn machine_list(app: tauri::AppHandle) -> Vec<String> {
+    let cfg: Vec<MachineCfg> = load(&app, "machines.json");
+    std::iter::once(LOCAL.to_string())
+        .chain(cfg.into_iter().map(|m| m.alias))
+        .collect()
+}
+
+/// The hosts in ~/.ssh/config: (alias, where it points, already added).
 #[tauri::command]
 fn ssh_hosts(app: tauri::AppHandle) -> Vec<(String, String, bool)> {
     let cfg: Vec<MachineCfg> = load(&app, "machines.json");
-    remote::ssh_config_hosts(&home())
+    machines::ssh_config_hosts(&home())
         .into_iter()
         .map(|(a, to)| {
             let added = cfg.iter().any(|m| m.alias == a);
@@ -277,27 +301,35 @@ fn ssh_hosts(app: tauri::AppHandle) -> Vec<(String, String, bool)> {
         })
         .collect()
 }
-#[tauri::command]
-fn machine_add(app: tauri::AppHandle, alias: String) -> Result<(), String> {
+
+/// Adds a machine after reaching it once over ssh, so a typo or a missing key is said now, not later.
+#[tauri::command(async)]
+fn machine_add(app: tauri::AppHandle, alias: String) -> Result<MachineView, String> {
     let alias = alias.trim().to_string();
-    if !remote::valid_alias(&alias) {
-        return Err(
-            "That is not an ssh destination. Use an alias from your ssh config or user@host."
-                .into(),
-        );
+    if !machines::valid_alias(&alias) || alias == LOCAL {
+        return Err(format!("not an ssh destination: {alias}"));
+    }
+    ping(&alias);
+    if let Some((false, _, e)) = pings().lock().unwrap().get(&alias) {
+        return Err(format!(
+            "could not reach {alias}: {}",
+            e.clone().unwrap_or_default()
+        ));
     }
     let mut cfg: Vec<MachineCfg> = load(&app, "machines.json");
-    if cfg.iter().any(|m| m.alias == alias) {
-        return Err(format!("{alias} is already added"));
+    if !cfg.iter().any(|m| m.alias == alias) {
+        cfg.push(MachineCfg {
+            alias: alias.clone(),
+            name: String::new(),
+        });
+        store(&app, "machines.json", &cfg)?;
     }
-    cfg.push(MachineCfg {
-        alias,
-        name: String::new(),
-    });
-    store(&app, "machines.json", &cfg)?;
-    KICK.store(true, Ordering::SeqCst);
-    Ok(())
+    machine_views(&app)
+        .into_iter()
+        .find(|m| m.alias == alias)
+        .ok_or_else(|| "not added".into())
 }
+
 #[tauri::command]
 fn machine_rename(app: tauri::AppHandle, alias: String, name: String) -> Result<(), String> {
     let mut cfg: Vec<MachineCfg> = load(&app, "machines.json");
@@ -305,256 +337,521 @@ fn machine_rename(app: tauri::AppHandle, alias: String, name: String) -> Result<
         .iter_mut()
         .find(|m| m.alias == alias)
         .ok_or("no such machine")?;
-    m.name = overview_core::model::clip(name.trim(), 40);
+    m.name = overview_core::model::clip(&name, 40);
     store(&app, "machines.json", &cfg)
 }
+
+/// Removes a machine from Overview. Its projects stay listed; nothing changes on the machine.
 #[tauri::command]
 fn machine_remove(app: tauri::AppHandle, alias: String) -> Result<(), String> {
     let mut cfg: Vec<MachineCfg> = load(&app, "machines.json");
     cfg.retain(|m| m.alias != alias);
-    store(&app, "machines.json", &cfg)?;
-    machines_state().lock().unwrap().remove(&alias);
-    KICK.store(true, Ordering::SeqCst);
-    Ok(())
+    pings().lock().unwrap().remove(&alias);
+    store(&app, "machines.json", &cfg)
 }
 
-/* ---------------- the owner's actions on a session ---------------- */
-/// Quotes a value for a POSIX shell.
-fn sh_quote(v: &str) -> String {
-    format!("'{}'", v.replace('\'', "'\\''"))
+/* ---------------- tasks: the owner's own, from sessions, and suggested by the summaries ---------------- */
+/// The task file is changed by commands and by the summarizer: one change at a time.
+fn with_tasks<T>(
+    app: &tauri::AppHandle,
+    change: impl FnOnce(&mut Book) -> Result<T, String>,
+) -> Result<T, String> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _held = LOCK.lock().unwrap();
+    let mut book: Book = load::<Book>(app, "tasks.json").normalized();
+    let out = change(&mut book)?;
+    store(app, "tasks.json", &book)?;
+    Ok(out)
 }
 
-/// Runs `line` in a new window of the owner's terminal: on macOS a one-off `.command` script opened with whatever app
-/// handles those (Terminal unless the owner chose another); elsewhere the desktop's default terminal.
-fn terminal(line: &str) -> Result<(), String> {
-    if cfg!(target_os = "macos") {
-        let f = std::env::temp_dir().join(format!(
-            "overview-{}.command",
-            std::process::id() as u64 * 1000
-                + (std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_millis())
-                    .unwrap_or(0) as u64)
-        ));
-        // the script removes itself first, then runs the line in a login shell
-        std::fs::write(
-            &f,
-            format!("#!/bin/sh\nrm -f \"$0\"\n{line}\nexec \"${{SHELL:-/bin/zsh}}\" -l\n"),
-        )
-        .map_err(|e| e.to_string())?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
-        overview_core::procs::program("open")
-            .arg(&f)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    } else {
-        linux_terminal(line)?;
-    }
-    Ok(())
-}
-
-/// The owner's terminal on Linux, from the desktop's own conventions, never a list of apps: `xdg-terminal-exec`
-/// (the freedesktop default-terminal launcher), else `$TERMINAL -e`, else Debian's `x-terminal-emulator`.
-fn linux_terminal(line: &str) -> Result<(), String> {
-    // sh runs the line, then becomes the owner's own shell in the same folder, so an agent that ends or a resume
-    // that fails leaves its message on screen. The line itself never goes to that shell: it is POSIX, and the
-    // owner's shell may not be (fish, nushell).
-    let kept_open = format!("{line}; exec \"${{SHELL:-sh}}\" -l");
-    let run = |prog: &str, pre: &[&str]| {
-        overview_core::procs::program(prog)
-            .args(pre)
-            .args(["sh", "-c", &kept_open])
-            .spawn()
-            .is_ok()
-    };
-    let custom = std::env::var("TERMINAL").ok().filter(|t| !t.is_empty());
-    if run("xdg-terminal-exec", &[])
-        || custom.as_deref().is_some_and(|t| run(t, &["-e"]))
-        || run("x-terminal-emulator", &["-e"])
-    {
-        Ok(())
-    } else {
-        Err("no terminal found: install xdg-terminal-exec or set $TERMINAL".into())
-    }
-}
-
-fn resume_line(s: &Session) -> Result<String, String> {
-    match s.agent {
-        "claude" => Ok(format!("claude --resume {}", sh_quote(&s.id))),
-        "codex" => Ok(format!("codex resume {}", sh_quote(&s.id))),
-        other => Err(format!("resuming {other} sessions is not supported yet")),
-    }
-}
-
-/// Brings the window hosting a local session to the front: on macOS the `.app` bundle found in its process tree; on
-/// Hyprland the window owned by the agent's nearest ancestor.
-fn focus_local(run: &overview_core::procs::Run) -> Result<(), String> {
-    let no_window = || {
-        format!(
-            "it runs in {}, which has no window to bring forward",
-            run.app
-        )
-    };
-    if cfg!(target_os = "macos") {
-        let bundle = run.bundle.as_ref().ok_or_else(no_window)?;
-        let ok = overview_core::procs::program("open")
-            .arg(bundle)
-            .status()
-            .map_err(|e| e.to_string())?
-            .success();
-        return if ok {
-            Ok(())
-        } else {
-            Err(format!("could not open {}", run.app))
-        };
-    }
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
-        return Err("bringing a window forward works on macOS and Hyprland for now".into());
-    }
-    let hyprctl = |args: &[&str]| {
-        overview_core::procs::program("hyprctl")
-            .args(args)
-            .output()
-            .map_err(|e| format!("hyprctl: {e}"))
-    };
-    let clients: serde_json::Value = serde_json::from_slice(&hyprctl(&["clients", "-j"])?.stdout)
-        .map_err(|e| format!("hyprctl clients: {e}"))?;
-    let windows: Vec<(u32, String)> = clients
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| {
-            let pid = c["pid"].as_u64()? as u32;
-            Some((pid, c["class"].as_str().unwrap_or("").to_string()))
-        })
-        .collect();
-    let pids: Vec<u32> = windows.iter().map(|(p, _)| *p).collect();
-    let procs = overview_core::procs::parse_ps(&overview_core::procs::ps_now());
-    // the window in the agent's own process tree, else (a session kept by a background helper) the window named
-    // like its host
-    let owner = overview_core::procs::window_owner(run.pid, &procs, &pids)
-        .or_else(|| overview_core::procs::window_by_name(&run.app, &windows))
-        .ok_or_else(no_window)?;
-    // Hyprland with a Lua config reads `dispatch` as Lua (0.56 and later); a classic config takes the dispatcher name.
-    let lua = format!("hl.dsp.focus({{ window = \"pid:{owner}\" }})");
-    let classic = format!("pid:{owner}");
-    let mut said = String::new();
-    for args in [
-        vec!["dispatch", lua.as_str()],
-        vec!["dispatch", "focuswindow", classic.as_str()],
-    ] {
-        let out = hyprctl(&args)?;
-        said = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if out.status.success() && said == "ok" {
-            return Ok(());
-        }
-    }
-    Err(format!("hyprctl could not focus {}: {said}", run.app))
-}
-
-/// The one way to get to a session. Open somewhere: bring that window forward. Not open: resume it in a new terminal.
-/// On another machine: a terminal over ssh, in its folder (resumed if no agent has it open).
 #[tauri::command]
-fn go(id: String) -> Result<String, String> {
-    let s = find(&id)?;
-    if s.machine == "local" {
-        if let Some(r) = &s.run {
-            focus_local(r)?;
-            return Ok(format!("focus:{}", r.app));
-        }
-        if !std::path::Path::new(&s.root).is_dir() {
-            return Err(format!("its folder {} is not on this machine", s.root));
-        }
-        terminal(&format!("cd {} && {}", sh_quote(&s.root), resume_line(&s)?))?;
-        return Ok("resume".into());
-    }
-    if !remote::valid_alias(&s.machine) {
-        return Err("bad machine".into());
-    }
-    let inner = match &s.run {
-        Some(_) => format!("cd {} && exec \"$SHELL\" -l", sh_quote(&s.cwd)),
-        None => format!("cd {} && {}", sh_quote(&s.root), resume_line(&s)?),
-    };
-    terminal(&format!("ssh -t {} {}", s.machine, sh_quote(&inner)))?;
-    Ok(if s.run.is_some() {
-        "shell".into()
-    } else {
-        "resume".into()
+fn task_add(
+    app: tauri::AppHandle,
+    title: String,
+    project: Option<String>,
+    session: Option<String>,
+    priority: Option<String>,
+) -> Result<Task, String> {
+    let id = owned::new_id().map_err(|e| e.to_string())?;
+    let priority = priority.unwrap_or_else(|| "normal".into());
+    with_tasks(&app, |b| {
+        b.add(id, &title, project, session, &priority, now_ms())
     })
 }
 
-/// Shows the session's folder in Finder (this machine only).
 #[tauri::command]
-fn reveal(id: String) -> Result<(), String> {
-    let s = find(&id)?;
-    if s.machine != "local" {
-        return Err(format!("its folder is on {}", s.machine));
+fn task_done(app: tauri::AppHandle, id: String, done: bool) -> Result<(), String> {
+    with_tasks(&app, |b| b.set_done(&id, done, now_ms()))
+}
+
+#[tauri::command]
+fn task_priority(app: tauri::AppHandle, id: String, priority: String) -> Result<(), String> {
+    with_tasks(&app, |b| b.set_priority(&id, &priority))
+}
+
+/// The priorities a task can have, lowest first.
+#[tauri::command]
+fn task_priorities() -> Vec<&'static str> {
+    PRIORITIES.to_vec()
+}
+
+/// Hands a task to a running agent: types it into the agent's terminal and submits it. The agent's next summary
+/// closes the task once it says the work is done.
+#[tauri::command(async)]
+fn task_send(app: tauri::AppHandle, id: String, session: String) -> Result<(), String> {
+    let root = sessions_dir(&app)?;
+    let agent = owned::list(&root, &home())
+        .into_iter()
+        .find(|o| o.meta.id == session)
+        .ok_or("no such session")?;
+    if !agent.live || agent.meta.agent == owned::TERMINAL {
+        return Err("send it to a running agent".into());
     }
-    if !std::path::Path::new(&s.cwd).is_dir() {
-        return Err(format!("its folder {} is not on this machine", s.cwd));
+    let task = load::<Book>(&app, "tasks.json")
+        .normalized()
+        .tasks
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or("no such task")?;
+    if task.done_at.is_some() {
+        return Err("this task is already done".into());
     }
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    overview_core::procs::program(opener)
-        .arg(&s.cwd)
-        .spawn()
+    let text = format!(
+        "{} (a task from my list in Overview: do it, then tell me it is done)",
+        task.title
+    );
+    type_into(&root, &session, &text)?;
+    with_tasks(&app, |b| b.mark_sent(&id, &session, now_ms()).map(|_| ()))
+}
+
+/// Types `text` into a session and presses Enter: through its open terminal, or a connection of its own.
+fn type_into(root: &std::path::Path, id: &str, text: &str) -> Result<(), String> {
+    let keys = |text: &[u8]| hold::frame(hold::INPUT, text);
+    // Enter apart from the text: an agent's prompt reads a burst of characters with an Enter in it as a paste
+    let pause = || std::thread::sleep(Duration::from_millis(150));
+    if attached().lock().unwrap().contains_key(id) {
+        send(id, &keys(text.as_bytes()))?;
+        pause();
+        return send(id, &keys(b"\r"));
+    }
+    let mut c = owned::connect(root, id)?;
+    c.write_all(&keys(text.as_bytes()))
         .map_err(|e| e.to_string())?;
+    pause();
+    c.write_all(&keys(b"\r")).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn task_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    with_tasks(&app, |b| b.remove(&id))
+}
+
+/// The agents installed on `machine`, asked once per run of the app.
+#[tauri::command(async)]
+fn agents(machine: String) -> Result<Vec<String>, String> {
+    static FOUND: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+    let found = FOUND.get_or_init(Default::default);
+    if let Some(a) = found.lock().unwrap().get(&machine) {
+        return Ok(a.clone());
+    }
+    let a = machines::agents(&machine)?;
+    found.lock().unwrap().insert(machine, a.clone());
+    Ok(a)
+}
+
+/// Adds the folder (or returns the project it already is) after checking it exists there.
+#[tauri::command(async)]
+fn project_add(app: tauri::AppHandle, machine: String, path: String) -> Result<Project, String> {
+    let path = machines::browse(&machine, &path)?.path;
+    let mut all: Vec<Project> = load(&app, "projects.json");
+    if let Some(p) = all.iter().find(|p| p.machine == machine && p.path == path) {
+        return Ok(p.clone());
+    }
+    let name = path
+        .rsplit('/')
+        .find(|x| !x.is_empty())
+        .unwrap_or("/")
+        .to_string();
+    let p = Project {
+        id: owned::new_id().map_err(|e| e.to_string())?,
+        name,
+        machine,
+        path,
+    };
+    all.push(p.clone());
+    store(&app, "projects.json", &all)?;
+    Ok(p)
+}
+
+/// Removes a project and forgets its ended sessions. Refused while one of its sessions runs.
+#[tauri::command(async)]
+fn project_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let root = sessions_dir(&app)?;
+    let mine: Vec<Owned> = owned::list(&root, &home())
+        .into_iter()
+        .filter(|o| o.meta.project == id)
+        .collect();
+    if mine.iter().any(|o| o.live) {
+        return Err("end its sessions first".into());
+    }
+    for o in mine {
+        owned::forget(&root, &o.meta.id)?;
+    }
+    let mut all: Vec<Project> = load(&app, "projects.json");
+    all.retain(|p| p.id != id);
+    store(&app, "projects.json", &all)
+}
+
+/// Renames a project (its display name; the folder stays).
+#[tauri::command]
+fn project_rename(app: tauri::AppHandle, id: String, name: String) -> Result<(), String> {
+    let name = overview_core::model::clip(&name, 60);
+    if name.is_empty() {
+        return Err("a project needs a name".into());
+    }
+    let mut all: Vec<Project> = load(&app, "projects.json");
+    all.iter_mut()
+        .find(|p| p.id == id)
+        .ok_or("no such project")?
+        .name = name;
+    store(&app, "projects.json", &all)
+}
+
+/// Where a project stands, as the model last said it.
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct ProjectBrief {
+    summary: String,
+    /// Unix milliseconds.
+    at: u64,
+}
+
+/// What the model gets about a project: each agent session's summary, or the redacted end of its transcript.
+fn project_context(app: &tauri::AppHandle, id: &str) -> Result<String, String> {
+    let summaries = cache(app).lock().unwrap().clone();
+    let parts: Vec<String> = owned::list(&sessions_dir(app)?, &home())
+        .into_iter()
+        .filter(|o| o.meta.project == id && o.meta.agent != owned::TERMINAL)
+        .take(8)
+        .filter_map(|o| match (summaries.get(&o.meta.id), &o.session) {
+            (Some(c), _) => Some(format!(
+                "Session ({}, {}): {}. Done: {} Left: {} Needs: {} Next: {}",
+                o.meta.agent,
+                if o.live { "running" } else { "ended" },
+                c.summary.title,
+                c.summary.done,
+                c.summary.left,
+                c.summary.needs,
+                c.summary.next
+            )),
+            (None, Some(s)) => {
+                let tail = summary::excerpt(std::path::Path::new(&s.path), s.agent);
+                let tail: String = tail
+                    .chars()
+                    .rev()
+                    .take(3000)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                (!tail.is_empty())
+                    .then(|| format!("Session ({}), end of transcript:\n{tail}", o.meta.agent))
+            }
+            (None, None) => screen_text(app, &o).map(|t| {
+                format!(
+                    "Session ({}, running, no transcript), its terminal screen:\n{t}",
+                    o.meta.agent
+                )
+            }),
+        })
+        .collect();
+    if parts.is_empty() {
+        return Err("no agent in this project has done anything yet".into());
+    }
+    Ok(summary::redact(&parts.join("\n\n")))
+}
+
+/// Asks the model where the project stands, adds the tasks it sees and closes the finished ones (✦ analyze).
+fn brief_project(app: &tauri::AppHandle, id: &str) -> Result<(Brief, usize, usize), String> {
+    let p = project(app, id)?;
+    let settings: Settings = load(app, "settings.json");
+    if settings.never_send.contains(&p.name) {
+        return Err(format!("{} is set to never leave this computer", p.name));
+    }
+    let k = key().ok_or("no OpenRouter key yet: add it in Settings")?;
+    let context = project_context(app, id)?;
+    let book = load::<Book>(app, "tasks.json").normalized();
+    let brief = summary::project_brief(
+        &settings.endpoint,
+        &k,
+        &p.name,
+        &context,
+        &book.open_codes(id),
+        &book.known_titles(id),
+    )?;
+    let mut briefs: BTreeMap<String, ProjectBrief> = load(app, "briefs.json");
+    briefs.insert(
+        id.into(),
+        ProjectBrief {
+            summary: brief.summary.clone(),
+            at: now_ms(),
+        },
+    );
+    store(app, "briefs.json", &briefs)?;
+    let (added, closed) = with_tasks(app, |b| {
+        Ok(b.apply(
+            &format!("project:{id}"),
+            id,
+            &brief.tasks_new,
+            &brief.tasks_done,
+            now_ms(),
+            || owned::new_id().unwrap_or_else(|_| now_ms().to_string()),
+        ))
+    })?;
+    Ok((brief, added, closed))
+}
+
+#[derive(Serialize)]
+struct Analysis {
+    summary: String,
+    added: usize,
+    closed: usize,
+}
+
+/// The owner's "analyze": a fresh summary of the project, its new tasks added and its finished tasks closed.
+#[tauri::command(async)]
+fn project_analyze(app: tauri::AppHandle, id: String) -> Result<Analysis, String> {
+    let (brief, added, closed) = brief_project(&app, &id)?;
+    Ok(Analysis {
+        summary: brief.summary,
+        added,
+        closed,
+    })
+}
+
+#[tauri::command(async)]
+fn start(app: tauri::AppHandle, project_id: String, agent: String) -> Result<String, String> {
+    let p = project(&app, &project_id)?;
+    Ok(launcher()?.start(&sessions_dir(&app)?, &p, &agent)?.id)
+}
+
+#[tauri::command(async)]
+fn resume(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    launcher()?.resume(&sessions_dir(&app)?, &id)
+}
+
+/// Closes a session's tab: ends it if it still runs, then forgets it.
+#[tauri::command(async)]
+fn close(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    detach(&id);
+    cache(&app).lock().unwrap().remove(&id);
+    owned::close(&sessions_dir(&app)?, &id)
+}
+
+#[tauri::command(async)]
+fn forget(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    detach(&id);
+    cache(&app).lock().unwrap().remove(&id);
+    owned::forget(&sessions_dir(&app)?, &id)
+}
+
+/// The open terminals: what the page types goes to the holder through these.
+fn attached() -> &'static Mutex<HashMap<String, UnixStream>> {
+    static A: OnceLock<Mutex<HashMap<String, UnixStream>>> = OnceLock::new();
+    A.get_or_init(Default::default)
+}
+/// The screen of every open terminal, kept from its output (`hold::Mirror`).
+fn mirrors() -> &'static Mutex<HashMap<String, hold::Mirror>> {
+    static M: OnceLock<Mutex<HashMap<String, hold::Mirror>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+/// What a running session shows, as text: from its open terminal, or by peeking when no terminal shows it.
+fn screen_text(app: &tauri::AppHandle, o: &Owned) -> Option<String> {
+    if !o.live {
+        return None;
+    }
+    if let Some(m) = mirrors().lock().unwrap().get(&o.meta.id) {
+        return Some(m.text()).filter(|t| !t.is_empty());
+    }
+    if attached().lock().unwrap().contains_key(&o.meta.id) {
+        return None;
+    }
+    hold::peek(&sessions_dir(app).ok()?.join(&o.meta.id))
+}
+fn detach(id: &str) {
+    mirrors().lock().unwrap().remove(id);
+    if let Some(s) = attached().lock().unwrap().remove(id) {
+        let _ = s.shutdown(std::net::Shutdown::Both);
+    }
+}
+fn send(id: &str, bytes: &[u8]) -> Result<(), String> {
+    let mut a = attached().lock().unwrap();
+    let s = a.get_mut(id).ok_or("the terminal is not open")?;
+    s.write_all(bytes).map_err(|e| e.to_string())
+}
+
+/// Opens a session's terminal: its output streams to `on_output` as `{data: base64}`, then `{end: true}`.
+#[tauri::command(async)]
+fn attach(
+    app: tauri::AppHandle,
+    id: String,
+    on_output: Channel<serde_json::Value>,
+) -> Result<(), String> {
+    detach(&id);
+    let stream = owned::connect(&sessions_dir(&app)?, &id)?;
+    let mut reader = stream.try_clone().map_err(|e| e.to_string())?;
+    attached().lock().unwrap().insert(id.clone(), stream);
+    mirrors()
+        .lock()
+        .unwrap()
+        .insert(id.clone(), hold::Mirror::new(120, 40));
+    std::thread::spawn(move || {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let mut buf = [0u8; 32 * 1024];
+        while let Ok(n) = reader.read(&mut buf) {
+            if let Some(m) = mirrors().lock().unwrap().get_mut(&id) {
+                m.feed(&buf[..n]);
+            }
+            if n == 0
+                || on_output
+                    .send(json!({ "data": b64.encode(&buf[..n]) }))
+                    .is_err()
+            {
+                break;
+            }
+        }
+        let _ = on_output.send(json!({ "end": true }));
+    });
     Ok(())
 }
 
-/// Closes a session: ends its agent if one has it open and it is not working, then hides it from Overview.
-/// The transcript stays, so going to it later resumes it.
 #[tauri::command]
-fn close(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let s = find(&id)?;
-    if s.state == State::Run || s.run.as_ref().map(|r| r.busy).unwrap_or(false) {
-        return Err("it is working; close it when it has finished".into());
-    }
-    if let Some(r) = &s.run {
-        if s.machine == "local" {
-            // only if that pid is still this session's agent
-            let pidfile = home()
-                .join(".claude/sessions")
-                .join(format!("{}.json", r.pid));
-            let ours = std::fs::read_to_string(&pidfile)
-                .map(|t| t.contains(&s.id))
-                .unwrap_or(false);
-            if !ours {
-                return Err("that agent is no longer running".into());
-            }
-            overview_core::procs::program("kill")
-                .args(["-TERM", &r.pid.to_string()])
-                .status()
-                .map_err(|e| e.to_string())?;
-        } else {
-            remote::kill(&s.machine, r.pid, &s.id)?;
-        }
-    }
-    let mut set = archived(&app);
-    set.insert(id);
-    store(&app, "archive.json", &set)
+fn input(id: String, data: String) -> Result<(), String> {
+    send(
+        &id,
+        &overview_core::hold::frame(overview_core::hold::INPUT, data.as_bytes()),
+    )
 }
 
-/// Brings every closed or cleared session back.
 #[tauri::command]
-fn restore_all(app: tauri::AppHandle) -> Result<(), String> {
-    store(&app, "archive.json", &BTreeSet::<String>::new())
+fn resize(id: String, cols: u16, rows: u16) -> Result<(), String> {
+    if let Some(m) = mirrors().lock().unwrap().get_mut(&id) {
+        m.resize(cols, rows);
+    }
+    send(&id, &overview_core::hold::resize_frame(cols, rows))
+}
+
+/// Ends the agent (the holder kills it and records its exit).
+#[tauri::command]
+fn stop(id: String) -> Result<(), String> {
+    send(
+        &id,
+        &overview_core::hold::frame(overview_core::hold::KILL, &[]),
+    )
 }
 
 /* ---------------- summaries: a background worker, a cache, and the settings ---------------- */
+#[derive(Serialize, Clone, Default)]
+struct LlmStatus {
+    model: String,
+    base_url: String,
+    /// A key is in the keychain.
+    has_key: bool,
+    error: Option<String>,
+    pending: usize,
+}
+
+fn llm_status(app: &tauri::AppHandle) -> LlmStatus {
+    let settings: Settings = load(app, "settings.json");
+    let s = status().lock().unwrap().clone();
+    LlmStatus {
+        model: settings.endpoint.model,
+        base_url: settings.endpoint.base_url,
+        has_key: key().is_some(),
+        ..s
+    }
+}
+
+/// The key, read from the keychain at most once a minute (each read starts a program).
+type KeyCache = Mutex<Option<(std::time::Instant, Option<String>)>>;
+static KEY: KeyCache = Mutex::new(None);
+fn key() -> Option<String> {
+    let mut k = KEY.lock().unwrap();
+    if let Some((at, v)) = k.as_ref() {
+        if at.elapsed() < Duration::from_secs(60) {
+            return v.clone();
+        }
+    }
+    let v = summary::key_from_keychain("openrouter");
+    *k = Some((std::time::Instant::now(), v.clone()));
+    v
+}
+fn reset_key() {
+    *KEY.lock().unwrap() = None;
+}
+
+/// Saves the endpoint and model, and the key when one is given (it goes to the keychain, never to a file).
+#[tauri::command(async)]
+fn llm_save(
+    app: tauri::AppHandle,
+    base_url: String,
+    model: String,
+    key_text: Option<String>,
+) -> Result<(), String> {
+    let base_url = base_url.trim().trim_end_matches('/').to_string();
+    if !(base_url.starts_with("https://")
+        || base_url.starts_with("http://localhost")
+        || base_url.starts_with("http://127.0.0.1"))
+    {
+        return Err("the endpoint must be https (or a local server)".into());
+    }
+    if model.trim().is_empty() {
+        return Err("name a model".into());
+    }
+    let endpoint = Endpoint {
+        base_url,
+        model: model.trim().into(),
+    };
+    // a new key is kept only once the endpoint has answered with it
+    if let Some(k) = key_text
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+    {
+        summary::check(&endpoint, &k)?;
+        summary::key_to_keychain("openrouter", &k)?;
+    }
+    let mut settings: Settings = load(&app, "settings.json");
+    settings.endpoint = endpoint;
+    store(&app, "settings.json", &settings)?;
+    reset_key();
+    status().lock().unwrap().error = None;
+    Ok(())
+}
+
+/// Tries the endpoint with the saved key and model.
+#[tauri::command(async)]
+fn llm_test(app: tauri::AppHandle) -> Result<(), String> {
+    let settings: Settings = load(&app, "settings.json");
+    let k = key().ok_or("no key yet: paste your OpenRouter key and save")?;
+    summary::check(&settings.endpoint, &k)
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Cached {
     updated: u64,
+    /// For an agent without a transcript: a hash of the screen the summary was made from.
+    #[serde(default)]
+    screen: u64,
     state: String,
     summary: Summary,
 }
-static CACHE: OnceLock<Mutex<BTreeMap<String, Cached>>> = OnceLock::new();
-static STATUS: OnceLock<Mutex<LlmStatus>> = OnceLock::new();
+fn cache(app: &tauri::AppHandle) -> &'static Mutex<BTreeMap<String, Cached>> {
+    static C: OnceLock<Mutex<BTreeMap<String, Cached>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(load(app, "summaries.json")))
+}
+fn status() -> &'static Mutex<LlmStatus> {
+    static S: OnceLock<Mutex<LlmStatus>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
 
 /// The owner's settings (app data `settings.json`): which endpoint and model, and projects whose transcripts never leave.
 #[derive(Serialize, Deserialize, Default)]
@@ -565,50 +862,158 @@ struct Settings {
     never_send: Vec<String>,
 }
 
-/// Every 20 seconds: summarize the sessions that changed since their last summary and have settled (quiet for 45 s,
-/// or a new state), a few at a time, on every machine. Sessions asleep for a day are summarized once, then left alone.
+/// What the summarizer reads for a session.
+enum Source {
+    Transcript(Box<overview_core::model::Session>),
+    /// An agent that keeps no transcript: its terminal screen, and that screen's hash.
+    Screen {
+        text: String,
+        hash: u64,
+    },
+}
+fn hash_of(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+/// Each transcript-less session's screen as the summarizer last saw it: its hash, since when it shows that, and
+/// whether it ever changed while watched.
+type Seen = Mutex<HashMap<String, (u64, std::time::Instant, bool)>>;
+fn seen() -> &'static Seen {
+    static S: OnceLock<Seen> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+/// A screen has settled when it has shown the same thing for 45 s (the agent stopped drawing: it is done or waits).
+fn settled(id: &str, hash: u64) -> bool {
+    let mut seen = seen().lock().unwrap();
+    let e = seen
+        .entry(id.to_string())
+        .or_insert((hash, std::time::Instant::now(), false));
+    if e.0 != hash {
+        *e = (hash, std::time::Instant::now(), true);
+    }
+    e.1.elapsed() >= Duration::from_secs(45)
+}
+/// A transcript-less agent whose screen changed in the last 45 s is working.
+fn drawing(id: &str) -> bool {
+    seen()
+        .lock()
+        .unwrap()
+        .get(id)
+        .is_some_and(|(_, at, changed)| *changed && at.elapsed() < Duration::from_secs(45))
+}
+/// The end of a screen, redacted, as the model reads it.
+fn screen_excerpt(text: &str) -> String {
+    let tail: Vec<char> = text.chars().collect();
+    let tail: String = tail[tail.len().saturating_sub(6000)..].iter().collect();
+    summary::redact(&tail)
+}
+
+/// Every 20 seconds: summarize the sessions whose transcript changed since their last summary and have settled
+/// (quiet for 45 s, or a new state), a few at a time.
 fn summarizer(app: tauri::AppHandle) {
-    let cache = CACHE.get_or_init(|| Mutex::new(load(&app, "summaries.json")));
-    let status = STATUS.get_or_init(|| Mutex::new(LlmStatus::default()));
     loop {
         let settings: Settings = load(&app, "settings.json");
-        status.lock().unwrap().model = settings.endpoint.model.clone();
-        let hidden = archived(&app);
-        let all: Vec<Session> = all_sessions()
-            .into_iter()
-            .filter(|s| !hidden.contains(&s.id) && !settings.never_send.contains(&s.project))
-            .collect();
-        let todo: Vec<Session> = {
-            let c = cache.lock().unwrap();
-            all.into_iter()
-                .filter(|s| {
-                    let st = format!("{:?}", s.state).to_lowercase();
-                    match c.get(&s.id) {
-                        None => true,
-                        Some(prev) => {
-                            s.updated > prev.updated
-                                && (s.quiet_secs >= 45 || prev.state != st)
-                                && st != "idle"
-                        }
-                    }
-                })
-                .collect()
+        status().lock().unwrap().model = settings.endpoint.model.clone();
+        let names: Vec<Project> = load(&app, "projects.json");
+        let name_of = |pid: &str| names.iter().find(|p| p.id == pid).map(|p| p.name.clone());
+        let todo: Vec<(String, String, Source)> = match sessions_dir(&app) {
+            Ok(root) => {
+                let c = cache(&app).lock().unwrap().clone();
+                owned::list(&root, &home())
+                    .into_iter()
+                    .filter(|o| o.meta.agent != owned::TERMINAL)
+                    .filter(|o| {
+                        name_of(&o.meta.project).is_none_or(|n| !settings.never_send.contains(&n))
+                    })
+                    .filter_map(|o| {
+                        let prev = c.get(&o.meta.id);
+                        let source = match o.session.clone() {
+                            Some(s) => {
+                                let changed = prev.is_none_or(|p| {
+                                    s.updated > p.updated
+                                        && (s.quiet_secs >= 45 || p.state != state_name(s.state))
+                                });
+                                (changed && !settings.never_send.contains(&s.project))
+                                    .then(|| Source::Transcript(Box::new(s)))?
+                            }
+                            // no transcript: read the screen, once it has stood still and changed since the last summary
+                            None => {
+                                let text = screen_text(&app, &o)?;
+                                let hash = hash_of(&text);
+                                (settled(&o.meta.id, hash) && prev.is_none_or(|p| p.screen != hash))
+                                    .then_some(Source::Screen { text, hash })?
+                            }
+                        };
+                        Some((o.meta.id, o.meta.project, source))
+                    })
+                    .collect()
+            }
+            Err(_) => vec![],
         };
-        status.lock().unwrap().pending = todo.len();
+        status().lock().unwrap().pending = todo.len();
         if !todo.is_empty() {
-            match summary::key_from_keychain("openrouter") {
-                None => status.lock().unwrap().error = Some("no key: add it with  security add-generic-password -U -s overview -a openrouter -w".into()),
+            match key() {
+                None => {
+                    status().lock().unwrap().error =
+                        Some("no OpenRouter key: add it in Settings".into())
+                }
                 Some(key) => {
-                    for s in todo.iter().take(4) {
-                        let st = format!("{:?}", s.state).to_lowercase();
-                        let excerpt = summary::excerpt(std::path::Path::new(&s.path), s.agent);
-                        if excerpt.is_empty() { continue; }
-                        match summary::summarize(&settings.endpoint, &key, &s.project, &st, &excerpt) {
-                            Ok(sum) => { cache.lock().unwrap().insert(s.id.clone(), Cached { updated: s.updated, state: st, summary: sum }); status.lock().unwrap().error = None; }
-                            Err(e) => { status.lock().unwrap().error = Some(e); break; }
+                    for (id, project, source) in todo.iter().take(4) {
+                        let name = name_of(project).unwrap_or_else(|| project.clone());
+                        let (st, excerpt, updated, screen) = match source {
+                            Source::Transcript(s) => (
+                                state_name(s.state),
+                                summary::excerpt(std::path::Path::new(&s.path), s.agent),
+                                s.updated,
+                                0,
+                            ),
+                            Source::Screen { text, hash } => (
+                                "idle at its prompt (read from its terminal screen: it keeps no transcript)"
+                                    .to_string(),
+                                screen_excerpt(text),
+                                0,
+                                *hash,
+                            ),
+                        };
+                        // the owner adds tasks with ✦ analyze; in the background a session only closes what it was handed
+                        let open = load::<Book>(&app, "tasks.json").normalized().sent_codes(id);
+                        if excerpt.is_empty() {
+                            continue;
+                        }
+                        match summary::summarize(
+                            &settings.endpoint,
+                            &key,
+                            &name,
+                            &st,
+                            &excerpt,
+                            &open,
+                        ) {
+                            Ok(sum) => {
+                                if !open.is_empty() {
+                                    let _ = with_tasks(&app, |b| {
+                                        Ok(b.close_sent(id, &sum.tasks_done, now_ms()))
+                                    });
+                                }
+                                cache(&app).lock().unwrap().insert(
+                                    id.clone(),
+                                    Cached {
+                                        updated,
+                                        screen,
+                                        state: st,
+                                        summary: sum,
+                                    },
+                                );
+                                status().lock().unwrap().error = None;
+                            }
+                            Err(e) => {
+                                status().lock().unwrap().error = Some(e);
+                                break;
+                            }
                         }
                     }
-                    let snapshot = cache.lock().unwrap().clone();
+                    let snapshot = cache(&app).lock().unwrap().clone();
                     let _ = store(&app, "summaries.json", &snapshot);
                 }
             }
@@ -618,24 +1023,67 @@ fn summarizer(app: tauri::AppHandle) {
 }
 
 fn main() {
+    // holder mode: `--hold <session folder> <working folder> -- <agent command...>`
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--hold") {
+        let (Some(dir), Some(cwd), Some("--")) =
+            (args.get(2), args.get(3), args.get(4).map(String::as_str))
+        else {
+            std::process::exit(2);
+        };
+        let argv = &args[5..];
+        if argv.is_empty() {
+            std::process::exit(2);
+        }
+        let dir = PathBuf::from(dir);
+        if let Err(e) = overview_core::hold::run(&dir, std::path::Path::new(cwd), argv) {
+            let _ = std::fs::write(
+                overview_core::hold::exit_file(&dir),
+                format!("could not start: {e}"),
+            );
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
         .setup(|app| {
-            let h1 = app.handle().clone();
-            std::thread::spawn(move || summarizer(h1));
-            let h2 = app.handle().clone();
-            std::thread::spawn(move || remote_worker(h2));
+            let h = app.handle().clone();
+            std::thread::spawn(move || summarizer(h));
+            let h = app.handle().clone();
+            std::thread::spawn(move || pinger(h));
+            // find the owner's PATH now, so the first new session does not wait for their shell
+            std::thread::spawn(user_path);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             sessions,
-            go,
-            reveal,
-            close,
-            restore_all,
+            browse,
+            machine_list,
             ssh_hosts,
             machine_add,
             machine_rename,
-            machine_remove
+            machine_remove,
+            task_add,
+            task_done,
+            task_priority,
+            task_priorities,
+            task_remove,
+            llm_save,
+            llm_test,
+            agents,
+            project_add,
+            project_remove,
+            project_rename,
+            project_analyze,
+            start,
+            resume,
+            forget,
+            close,
+            task_send,
+            attach,
+            input,
+            resize,
+            stop
         ])
         .run(tauri::generate_context!())
         .expect("Overview failed to start");

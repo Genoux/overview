@@ -2,7 +2,7 @@
 name = "overview-app"
 version.workspace = true
 edition.workspace = true
-description = "Overview: a read-only map of your coding agents"
+description = "Overview: start coding-agent sessions, keep them running, and see where every project stands"
 publish = false
 
 [build-dependencies]
@@ -13,3 +13,4 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 overview-core = { path = "../core" }
+base64 = "0.22"
