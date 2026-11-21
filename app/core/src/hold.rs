@@ -1,0 +1,312 @@
+//! The holder: one small background process per session. It owns the agent's terminal, so the agent keeps running when
+//! the app closes, crashes or updates, and the app reattaches over a Unix socket in the session's folder.
+//! It replaces tmux for this one job, so nothing has to be installed beside the app.
+//!
+//! The holder serves `socket(dir)` while it lives and writes `dir/exit` once the agent has ended (its exit code).
+//! Wire format, app to holder: frames of `[kind u8][len u32 big-endian][payload]`; holder to app: raw terminal output.
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub const INPUT: u8 = 0;
+pub const RESIZE: u8 = 1;
+pub const KILL: u8 = 2;
+
+/// The session's socket. A socket path is limited to about 100 bytes (104 on macOS), which the app's data folder
+/// plus an id overruns on macOS, so it lives in the owner's private runtime folder: `XDG_RUNTIME_DIR` on Linux,
+/// the per-user `TMPDIR` on macOS. Both are readable by the owner only, which matters: the socket types into an agent.
+pub fn socket(dir: &Path) -> PathBuf {
+    let name = format!(
+        "overview-{}.sock",
+        dir.file_name().unwrap_or_default().to_string_lossy()
+    );
+    ["XDG_RUNTIME_DIR", "TMPDIR"]
+        .iter()
+        .find_map(|v| std::env::var_os(v).filter(|p| !p.is_empty()))
+        .map(|base| PathBuf::from(base).join(&name))
+        .unwrap_or_else(|| dir.join("sock"))
+}
+pub fn exit_file(dir: &Path) -> PathBuf {
+    dir.join("exit")
+}
+
+/// A copy of a session's screen kept from the output a client receives: what the agent shows, as text. Some agents
+/// write no transcript (a Claude Code started inside another Claude Code session keeps none), so the screen is the
+/// only record of what they did.
+pub struct Mirror(vt100::Parser);
+impl Mirror {
+    pub fn new(cols: u16, rows: u16) -> Self {
+        Mirror(vt100::Parser::new(rows.max(2), cols.max(2), 0))
+    }
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.0.process(bytes);
+    }
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.0.set_size(rows.max(2), cols.max(2));
+    }
+    /// The screen's text, without trailing blank lines.
+    pub fn text(&self) -> String {
+        self.0.screen().contents().trim_end().to_string()
+    }
+}
+
+/// Reads a running session's screen by connecting for a moment: the holder sends the screen first. The holder serves
+/// one client, so this takes over from an open terminal; use it only for a session no terminal shows.
+pub fn peek(dir: &Path) -> Option<String> {
+    let mut c = UnixStream::connect(socket(dir)).ok()?;
+    c.set_read_timeout(Some(std::time::Duration::from_millis(300)))
+        .ok()?;
+    let mut mirror = Mirror::new(240, 80);
+    let (mut buf, start) = ([0u8; 16 * 1024], std::time::Instant::now());
+    while start.elapsed() < std::time::Duration::from_secs(2) {
+        match c.read(&mut buf) {
+            Ok(n) if n > 0 => mirror.feed(&buf[..n]),
+            _ => break,
+        }
+    }
+    Some(mirror.text()).filter(|t| !t.is_empty())
+}
+
+/// Encodes one app-to-holder frame.
+pub fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + payload.len());
+    out.push(kind);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+pub fn resize_frame(cols: u16, rows: u16) -> Vec<u8> {
+    let mut p = cols.to_be_bytes().to_vec();
+    p.extend_from_slice(&rows.to_be_bytes());
+    frame(RESIZE, &p)
+}
+
+/// Reads one frame; None at end of stream.
+fn read_frame(r: &mut impl Read) -> Option<(u8, Vec<u8>)> {
+    let mut head = [0u8; 5];
+    r.read_exact(&mut head).ok()?;
+    let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
+    // a frame larger than this is not something the app sends: the stream is broken
+    if len > 1 << 20 {
+        return None;
+    }
+    let mut payload = vec![0; len];
+    r.read_exact(&mut payload).ok()?;
+    Some((head[0], payload))
+}
+
+fn io(e: impl std::fmt::Display) -> std::io::Error {
+    std::io::Error::other(e.to_string())
+}
+
+struct Screen {
+    parser: vt100::Parser,
+    client: Option<UnixStream>,
+}
+
+/// Runs `argv` in a new terminal in `cwd` and serves it on `dir/sock` until the agent ends. Blocks.
+pub fn run(dir: &Path, cwd: &Path, argv: &[String]) -> std::io::Result<()> {
+    let (cols, rows) = (120, 40);
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(io)?;
+    let mut cmd = CommandBuilder::new(&argv[0]);
+    cmd.args(&argv[1..]);
+    cmd.cwd(cwd);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    let mut child = pair.slave.spawn_command(cmd).map_err(io)?;
+    drop(pair.slave);
+    let killer: Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>> =
+        Arc::new(Mutex::new(child.clone_killer()));
+    let mut output = pair.master.try_clone_reader().map_err(io)?;
+    let input = Arc::new(Mutex::new(pair.master.take_writer().map_err(io)?));
+    let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
+    // ponytail: only the visible screen survives a reattach, not the scrollback above it; send the
+    // parser's scrollback rows too if losing history on reattach turns out to matter
+    let screen = Arc::new(Mutex::new(Screen {
+        parser: vt100::Parser::new(rows, cols, 0),
+        client: None,
+    }));
+
+    let sock = socket(dir);
+    let _ = std::fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock)?;
+    {
+        let (screen, input, master, killer) = (
+            screen.clone(),
+            input.clone(),
+            master.clone(),
+            killer.clone(),
+        );
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                attach(conn, &screen, &input, &master, &killer);
+            }
+        });
+    }
+
+    let mut buf = [0u8; 16 * 1024];
+    while let Ok(n) = output.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        let mut s = screen.lock().unwrap();
+        s.parser.process(&buf[..n]);
+        if let Some(c) = s.client.as_mut() {
+            if c.write_all(&buf[..n]).is_err() {
+                s.client = None;
+            }
+        }
+    }
+    let code = child.wait().map(|s| s.exit_code()).unwrap_or(1);
+    let _ = std::fs::remove_file(&sock);
+    std::fs::write(exit_file(dir), code.to_string())
+}
+
+/// A new app connection: it gets the current screen, then the live output, and replaces any earlier connection.
+fn attach(
+    conn: UnixStream,
+    screen: &Arc<Mutex<Screen>>,
+    input: &Arc<Mutex<Box<dyn Write + Send>>>,
+    master: &Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    killer: &Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>>,
+) {
+    let Ok(mut reader) = conn.try_clone() else {
+        return;
+    };
+    {
+        let mut s = screen.lock().unwrap();
+        let mut first = b"\x1b[H\x1b[2J".to_vec();
+        if s.parser.screen().alternate_screen() {
+            first.splice(0..0, b"\x1b[?1049h".iter().copied());
+        }
+        first.extend(s.parser.screen().state_formatted());
+        let mut conn = conn;
+        if conn.write_all(&first).is_err() {
+            return;
+        }
+        s.client = Some(conn);
+    }
+    let (screen, input, master, killer) = (
+        screen.clone(),
+        input.clone(),
+        master.clone(),
+        killer.clone(),
+    );
+    std::thread::spawn(move || {
+        while let Some((kind, payload)) = read_frame(&mut reader) {
+            match kind {
+                INPUT => {
+                    let _ = input.lock().unwrap().write_all(&payload);
+                }
+                RESIZE if payload.len() == 4 => {
+                    let cols = u16::from_be_bytes([payload[0], payload[1]]).max(2);
+                    let rows = u16::from_be_bytes([payload[2], payload[3]]).max(2);
+                    resize(master.lock().unwrap().as_ref(), &screen, cols, rows);
+                }
+                KILL => {
+                    let _ = killer.lock().unwrap().kill();
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// Resizes the terminal. The kernel signals the agent only when the size changes, so an unchanged size is nudged by
+/// one row and back: a client that just attached needs the agent to redraw.
+fn resize(master: &(dyn MasterPty + Send), screen: &Mutex<Screen>, cols: u16, rows: u16) {
+    let size = |rows, cols| PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    if master
+        .get_size()
+        .is_ok_and(|s| s.cols == cols && s.rows == rows)
+    {
+        let _ = master.resize(size(rows - 1, cols));
+    }
+    let _ = master.resize(size(rows, cols));
+    screen.lock().unwrap().parser.set_size(rows, cols);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(what: impl Fn() -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(5) {
+            if what() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn frames_round_trip() {
+        let mut bytes = frame(INPUT, b"hi");
+        bytes.extend(resize_frame(80, 24));
+        let mut r = &bytes[..];
+        assert_eq!(read_frame(&mut r), Some((INPUT, b"hi".to_vec())));
+        assert_eq!(read_frame(&mut r), Some((RESIZE, vec![0, 80, 0, 24])));
+        assert_eq!(read_frame(&mut r), None);
+    }
+
+    #[test]
+    fn a_mirror_reads_what_the_agent_drew() {
+        let mut m = Mirror::new(20, 4);
+        m.feed(b"\x1b[2J\x1b[1;1Hhello\r\n\x1b[31mworld\x1b[0m");
+        assert_eq!(m.text(), "hello\nworld");
+        m.resize(10, 4);
+        assert!(m.text().starts_with("hello"));
+    }
+
+    #[test]
+    fn a_session_outlives_its_client_and_reattaches_with_its_screen() {
+        let dir = std::env::temp_dir().join(format!("overview-hold-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let argv = ["sh", "-c", "echo ready; read line; echo got:$line"].map(String::from);
+        let d = dir.clone();
+        let holder = std::thread::spawn(move || run(&d, Path::new("/"), &argv));
+        assert!(wait_for(|| socket(&dir).exists()));
+
+        // a peek reads the screen as text, the way the summarizer does for an agent without a transcript
+        assert!(wait_for(|| peek(&dir).is_some_and(|t| t.contains("ready"))));
+        // the first client connects and leaves without a word
+        drop(UnixStream::connect(socket(&dir)).unwrap());
+        // the second still sees what was printed before it came, then talks to the agent
+        let mut c = UnixStream::connect(socket(&dir)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.write_all(&frame(INPUT, b"hello\n")).unwrap();
+        let mut seen = String::new();
+        let mut buf = [0u8; 4096];
+        while !seen.contains("got:hello") {
+            let n = c.read(&mut buf).unwrap();
+            assert!(n > 0, "the holder closed the stream early: {seen:?}");
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert!(
+            seen.contains("ready"),
+            "the screen was not replayed: {seen:?}"
+        );
+
+        holder.join().unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(exit_file(&dir)).unwrap(), "0");
+        assert!(!socket(&dir).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
