@@ -1,8 +1,11 @@
 # Overview
 
-A read-only monitor of every coding-agent session on your machines (Claude
-Code, Codex, SSH hosts): a ranked list of what needs you, what is running and
-what finished, plus a small task tracker. Desktop app (Tauri), for macOS and Linux.
+A small session manager for coding agents. Start Claude Code or Codex sessions
+from Overview; each keeps running in the background even when the app closes,
+its terminal opens inside Overview, and a brief tells you where every project
+stands: what needs you, what was done, what is left, what to do next.
+Desktop app (Tauri), for macOS and Linux. Nothing else to install: Overview
+keeps the sessions alive itself.
 
 ## Install
 
