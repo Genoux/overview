@@ -159,6 +159,7 @@
   --sg-font-weight-regular: 400;
   --sg-font-weight-medium: 500;
   --sg-font-weight-semibold: 600;
+  --sg-font-optical-offset-mono: 0.02em;
   --sg-type-display: 500 20px/1.4 var(--sg-font-sans);
   --sg-type-display-size: 20px;
   --sg-type-display-weight: 500;
@@ -266,7 +267,9 @@
   --sg-size-kbd-line: 16px;
   --sg-size-badge-w: 15px;
   --sg-size-badge-h: 12px;
+  --sg-size-tag: 20px;
   --sg-size-callout: 20px;
+  --sg-size-progress: 4px;
   --sg-size-dot: 6px;
   --sg-size-dot-lg: 8px;
   --sg-size-switch-w: 22px;
@@ -324,6 +327,9 @@
 
 /* ------------------------------------------------------------------ base */
 *, *::before, *::after { box-sizing: border-box; }
+/* The hidden attribute wins over a component's display (grid, flex), or a hidden popover or listbox would still show.
+   until-found keeps the browser's own find-in-page behaviour. */
+[hidden]:not([hidden="until-found"]) { display: none !important; }
 
 html { background: var(--sg-surface-base); }
 body {

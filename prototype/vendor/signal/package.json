@@ -1,7 +1,7 @@
 {
   "name": "@barrymind/signal",
   "version": "0.2.0",
-  "description": "Signal: the shared design system for Overview, Hangar and related apps. DTCG tokens, CSS custom properties and plain-CSS components.",
+  "description": "Signal: the shared design system for the owner's apps. DTCG tokens, CSS custom properties and plain-CSS components.",
   "type": "module",
   "style": "./css/signal.css",
   "files": [
@@ -21,12 +21,21 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "node scripts/build.mjs --check"
+    "lint": "stylelint \"css/components.css\"",
+    "test": "scripts/test",
+    "check": "node scripts/build.mjs --check && npm run lint && npm test"
   },
   "engines": {
     "node": ">=18"
   },
   "sideEffects": [
     "*.css"
-  ]
+  ],
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@fontsource/instrument-sans": "5.3.0",
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "@playwright/test": "1.65.1",
+    "stylelint": "17.16.0"
+  }
 }
