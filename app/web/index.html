@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="vendor/signal/signal.css">
 <link rel="stylesheet" href="vendor/signal/components.css">
 <link rel="stylesheet" href="vendor/signal/overview.css">
+<link rel="stylesheet" href="vendor/signal/terminal.css">
 <link rel="stylesheet" href="vendor/xterm/xterm.css">
 <link rel="stylesheet" href="app.css">
 </head>
@@ -17,7 +18,7 @@
 <div class="app">
   <header class="title">
     <div class="mark"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11 3.5 6 6 1 3.5Z" fill="none" stroke="currentColor"/><path d="M1 6.5 6 9 11 6.5" fill="none" stroke="var(--sg-text-disabled)"/></svg>overview</div>
-    <button class="search" id="search-btn" type="button" title="Search projects, sessions and actions (Ctrl+K)"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="5.2" cy="5.2" r="3.4" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M7.8 7.8 10.5 10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg><span>Search or jump to…</span><kbd>Ctrl K</kbd></button>
+    <button class="sg-btn search" id="search-btn" type="button" title="Search projects, sessions and actions (Ctrl+K)" aria-keyshortcuts="Control+K"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="5.2" cy="5.2" r="3.4" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M7.8 7.8 10.5 10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg><span>search or jump to…</span><kbd>Ctrl K</kbd></button>
     <div class="tright"><span class="clock" id="clock"></span><span class="sg-tag">sample data</span><button class="sg-btn sg-btn--ghost" id="demo" type="button" aria-pressed="true">live demo <span class="sg-switch" aria-hidden="true"></span></button><button class="sg-btn sg-btn--ghost sg-btn--icon" id="settings-btn" type="button" aria-label="Settings" title="Settings"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 3.5h8M2 8.5h8" stroke="currentColor" stroke-width="1.2"/><circle cx="4.5" cy="3.5" r="1.4" fill="var(--sg-surface-base)" stroke="currentColor" stroke-width="1.2"/><circle cx="7.5" cy="8.5" r="1.4" fill="var(--sg-surface-base)" stroke="currentColor" stroke-width="1.2"/></svg></button></div>
   </header>
 
@@ -68,9 +69,9 @@
   </section>
 
   <section class="pview" id="pview" hidden>
-    <nav class="ptabs" id="ptabs" role="tablist" aria-label="Project tabs"></nav>
+    <nav class="sg-tabstrip" id="ptabs" aria-label="Sessions"></nav>
     <div class="pover" id="pover"></div>
-    <aside class="ppanel" id="ppanel" hidden aria-label="Tasks and summary"></aside>
+    <aside class="sg-popover sg-popover--panel ppanel" id="ppanel" hidden aria-label="Tasks and summary"></aside>
     <section class="wpane" id="wpane" hidden>
       <div class="terms" id="terms"></div>
       <div class="wpane__note" id="wpane-note" hidden></div>
@@ -81,28 +82,25 @@
 </div>
 <button id="t-proj" type="button" hidden></button>
 
-<div class="overlay" id="palette" hidden>
-  <div class="finder" role="dialog" aria-modal="true" aria-label="Search">
-    <div class="finder__q"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="5.2" cy="5.2" r="3.4" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M7.8 7.8 10.5 10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg><input id="pal-q" placeholder="Search projects, sessions and actions" autocomplete="off" spellcheck="false"></div>
-    <ul class="finder__list" id="pal-list"></ul>
-    <footer class="finder__hint">↑↓ move · Enter opens · Esc closes</footer>
+<div class="sg-backdrop" id="palette-backdrop" hidden></div>
+<div class="sg-palette" id="palette" role="dialog" aria-modal="true" aria-label="Search" hidden>
+  <div class="sg-palette__search"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="5.2" cy="5.2" r="3.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M7.8 7.8 10.5 10.5" stroke="currentColor" stroke-width="1.3"/></svg><input class="sg-palette__input" id="pal-q" type="text" placeholder="search projects, sessions and actions" role="combobox" aria-label="Search" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" autocomplete="off" spellcheck="false"></div>
+  <ul class="sg-palette__list" id="pal-list" role="listbox" aria-label="Results"></ul>
+  <div class="sg-palette__empty" id="pal-empty" hidden></div>
+  <div class="sg-palette__footer"><span><kbd>↑</kbd><kbd>↓</kbd>move</span><span><kbd>Enter</kbd>open</span><span><kbd>Esc</kbd>close</span></div>
+</div>
+
+<div class="sg-backdrop" id="addproj-backdrop" hidden></div>
+<form class="sg-dialog sg-form addproj" id="addproj" role="dialog" aria-modal="true" aria-labelledby="ap-title" autocomplete="off" hidden>
+  <h2 class="sg-dialog__title" id="ap-title">add project</h2>
+  <div class="addproj__fields">
+    <div class="sg-field"><span class="sg-field__label" id="ap-machine-label">machine</span><div id="ap-machine-slot"></div><span class="sg-field__help"><button class="sg-link sg-link--subtle" type="button" data-apaddmachine="1">add a machine</button></span></div>
+    <div class="sg-field"><label class="sg-field__label" for="ap-q">folder</label><input class="sg-input sg-input--mono" id="ap-q" type="text" placeholder="~/Projects/…" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="ap-list" aria-autocomplete="list" aria-describedby="ap-help ap-error"><span class="sg-field__help" id="ap-help">Enter opens a folder, Tab completes, Backspace goes up.</span><span class="sg-field__error" id="ap-error" hidden></span></div>
   </div>
-</div>
-
-<div class="overlay overlay--center" id="addproj" hidden>
-  <form class="dialog2" id="ap-form" role="dialog" aria-modal="true" aria-labelledby="ap-title" autocomplete="off">
-    <header class="dialog2__head"><h2 id="ap-title">Add project</h2><button class="dialog2__x" type="button" data-apclose="1" aria-label="Close">×</button></header>
-    <div class="dialog2__grid">
-      <div class="field"><span>Machine</span><button type="button" class="sg-input pick" id="ap-machine" aria-haspopup="menu"></button></div>
-      <label class="field field--wide"><span>Folder</span><div class="pathbox"><input class="sg-input" id="ap-q" placeholder="~/Projects/…" spellcheck="false"><span class="pathbox__hint">type to filter · Tab to complete</span></div></label>
-    </div>
-    <div class="crumbs" id="ap-crumbs"></div>
-    <ul class="dirlist" id="ap-list" role="listbox" aria-label="Folders"></ul>
-    <footer class="dialog2__foot"><span class="dialog2__note" id="ap-note">Enter opens a folder · Backspace goes up</span><button class="sg-btn" type="button" data-apclose="1">Cancel</button><button class="sg-btn sg-btn--primary" type="submit" id="ap-add">Add project <kbd>Ctrl ↵</kbd></button></footer>
-  </form>
-</div>
-
-<div class="amenu" id="amenu" hidden></div>
+  <nav class="addproj__crumbs" id="ap-crumbs" aria-label="Folder path"></nav>
+  <div class="sg-listbox addproj__list" id="ap-list" role="listbox" aria-label="Folders"></div>
+  <div class="sg-dialog__actions"><button class="sg-btn" type="button" data-apclose="1">cancel</button><button class="sg-btn sg-btn--primary" type="submit" id="ap-add">add project <kbd>Ctrl ↵</kbd></button></div>
+</form>
 
 <section class="settings" id="settings" role="dialog" aria-modal="true" aria-label="Settings" hidden></section>
 <div class="toast sg-toast is-hidden" id="toast" role="status" aria-live="polite"></div>
