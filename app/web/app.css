@@ -197,8 +197,8 @@ body.view-project .resizer[data-resize="rail"], body:has(#settings:not([hidden])
 .map-empty { position: absolute; inset: 0; z-index: 6; display: grid; place-items: center; pointer-events: none; }
 .map-empty .quiet { pointer-events: auto; background: var(--sg-overlay-label); border: var(--sg-border-width-hairline) solid var(--sg-border-subtle); border-radius: var(--sg-radius-lg); }
 
-.search { justify-self: center; width: min(var(--sg-overview-layout-search-w), 100%); }
-.search > span { flex: 1; text-align: left; }
+.search { justify-self: center; width: var(--sg-overview-layout-search-w); max-width: 100%; }
+.search > span { flex: 1; text-align: center; }
 
 .detail-actions { display: flex; flex-wrap: wrap; gap: var(--sg-space-12); }
 .llm-note { font: var(--sg-type-meta); color: var(--sg-text-subtle); display: flex; align-items: center; gap: var(--sg-space-6); }
