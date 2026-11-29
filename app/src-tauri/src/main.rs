@@ -5,10 +5,11 @@
 
 use base64::Engine;
 use overview_core::hold;
+use overview_core::journey::{Journey, Step};
 use overview_core::machines::{self, LOCAL};
 use overview_core::model::State;
 use overview_core::owned::{self, Launcher, Owned, Project};
-use overview_core::summary::{self, Brief, Endpoint, Summary};
+use overview_core::summary::{self, Endpoint, Summary};
 use overview_core::tasks::{Book, Task, PRIORITIES};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -139,7 +140,7 @@ fn view(o: Owned, summaries: &BTreeMap<String, Cached>) -> View {
         project: o.meta.project,
         state: match &s {
             Some(s) => state_name(s.state),
-            None if o.live && o.hook.is_some() => state_name(o.hook.unwrap()),
+            None if o.live && o.signal.is_some() => state_name(o.signal.unwrap()),
             // read from its screen: it was summarized only once the screen stood still, so it is waiting for you
             None if o.live && drawing(&o.meta.id) => "run".into(),
             None if o.live && summaries.contains_key(&o.meta.id) => "done".into(),
@@ -170,6 +171,8 @@ struct Snapshot {
     sessions: Vec<View>,
     machines: Vec<MachineView>,
     tasks: Vec<Task>,
+    /// What each project's sessions did, one line per checkpoint, oldest first.
+    journey: Vec<Step>,
     /// Where each project stands, by project id, as the model last said.
     briefs: BTreeMap<String, ProjectBrief>,
     llm: LlmStatus,
@@ -186,6 +189,7 @@ fn sessions(app: tauri::AppHandle) -> Result<Snapshot, String> {
         projects: load(&app, "projects.json"),
         machines: machine_views(&app),
         tasks: load::<Book>(&app, "tasks.json").normalized().tasks,
+        journey: load::<Journey>(&app, "journey.json").steps,
         briefs: load(&app, "briefs.json"),
         sessions: owned::list(&root, &home())
             .into_iter()
@@ -498,6 +502,7 @@ fn project_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
     for o in mine {
         owned::forget(&root, &o.meta.id)?;
     }
+    with_journey(&app, |j| j.forget(&id))?;
     let mut all: Vec<Project> = load(&app, "projects.json");
     all.retain(|p| p.id != id);
     store(&app, "projects.json", &all)
@@ -527,22 +532,36 @@ struct ProjectBrief {
 }
 
 /// What the model gets about a project: each agent session's summary, or the redacted end of its transcript.
-fn project_context(app: &tauri::AppHandle, id: &str) -> Result<String, String> {
+/// A session the project context names by code (S1, S2…), so the model's journey lines can be traced back to it.
+struct Named {
+    session: String,
+    state: String,
+}
+
+/// What each agent session of a project did, for the model: by code, with its state, what it did (its summary, the
+/// end of its transcript, or its terminal screen) and the last lines of its journey. Redacted.
+fn project_context(
+    app: &tauri::AppHandle,
+    id: &str,
+    journey: &Journey,
+) -> Result<(String, Vec<Named>), String> {
     let summaries = cache(app).lock().unwrap().clone();
-    let parts: Vec<String> = owned::list(&sessions_dir(app)?, &home())
+    let mut named = Vec::new();
+    let mut parts = Vec::new();
+    for o in owned::list(&sessions_dir(app)?, &home())
         .into_iter()
         .filter(|o| o.meta.project == id && o.meta.agent != owned::TERMINAL)
         .take(8)
-        .filter_map(|o| match (summaries.get(&o.meta.id), &o.session) {
+    {
+        // a summary older than the transcript misses the turn that just ended (the one auto-analyze runs for),
+        // so the transcript's end speaks instead
+        let current = summaries
+            .get(&o.meta.id)
+            .filter(|c| o.session.as_ref().is_none_or(|s| c.updated >= s.updated));
+        let did = match (current, &o.session) {
             (Some(c), _) => Some(format!(
-                "Session ({}, {}): {}. Done: {} Left: {} Needs: {} Next: {}",
-                o.meta.agent,
-                if o.live { "running" } else { "ended" },
-                c.summary.title,
-                c.summary.done,
-                c.summary.left,
-                c.summary.needs,
-                c.summary.next
+                "{}. Done: {} Left: {} Needs: {} Next: {}",
+                c.summary.title, c.summary.done, c.summary.left, c.summary.needs, c.summary.next
             )),
             (None, Some(s)) => {
                 let tail = summary::excerpt(std::path::Path::new(&s.path), s.agent);
@@ -554,41 +573,52 @@ fn project_context(app: &tauri::AppHandle, id: &str) -> Result<String, String> {
                     .into_iter()
                     .rev()
                     .collect();
-                (!tail.is_empty())
-                    .then(|| format!("Session ({}), end of transcript:\n{tail}", o.meta.agent))
+                (!tail.is_empty()).then(|| format!("end of its transcript:\n{tail}"))
             }
-            (None, None) => screen_text(app, &o).map(|t| {
-                format!(
-                    "Session ({}, running, no transcript), its terminal screen:\n{t}",
-                    o.meta.agent
-                )
-            }),
-        })
-        .collect();
+            (None, None) => {
+                screen_text(app, &o).map(|t| format!("its terminal screen (no transcript):\n{t}"))
+            }
+        };
+        let Some(did) = did else { continue };
+        let state = match (&o.session, o.live) {
+            (Some(s), _) => state_name(s.state),
+            (None, true) => "run".into(),
+            (None, false) => "done".into(),
+        };
+        let tail = journey.tail(&o.meta.id, 3);
+        let code = format!("S{}", named.len() + 1);
+        parts.push(format!(
+            "{code} ({}, {}, {state}): {did}\nIts journey so far: {}",
+            o.meta.agent,
+            if o.live { "running" } else { "ended" },
+            if tail.is_empty() {
+                "(nothing yet)".to_string()
+            } else {
+                tail.join(" / ")
+            }
+        ));
+        named.push(Named {
+            session: o.meta.id.clone(),
+            state,
+        });
+    }
     if parts.is_empty() {
         return Err("no agent in this project has done anything yet".into());
     }
-    Ok(summary::redact(&parts.join("\n\n")))
+    Ok((summary::redact(&parts.join("\n\n")), named))
 }
 
-/// Asks the model where the project stands, adds the tasks it sees and closes the finished ones (✦ analyze).
-fn brief_project(app: &tauri::AppHandle, id: &str) -> Result<(Brief, usize, usize), String> {
+/// Asks the model where the project stands and what each session did since its last journey line (✦ analyze): the
+/// project's summary is replaced, its journey grows. Returns the summary and how many lines were added.
+fn brief_project(app: &tauri::AppHandle, id: &str) -> Result<(String, usize), String> {
     let p = project(app, id)?;
     let settings: Settings = load(app, "settings.json");
     if settings.never_send.contains(&p.name) {
         return Err(format!("{} is set to never leave this computer", p.name));
     }
     let k = key().ok_or("no OpenRouter key yet: add it in Settings")?;
-    let context = project_context(app, id)?;
-    let book = load::<Book>(app, "tasks.json").normalized();
-    let brief = summary::project_brief(
-        &settings.endpoint,
-        &k,
-        &p.name,
-        &context,
-        &book.open_codes(id),
-        &book.known_titles(id),
-    )?;
+    let (context, named) = project_context(app, id, &load::<Journey>(app, "journey.json"))?;
+    let brief = summary::project_brief(&settings.endpoint, &k, &p.name, &context)?;
     let mut briefs: BTreeMap<String, ProjectBrief> = load(app, "briefs.json");
     briefs.insert(
         id.into(),
@@ -598,35 +628,92 @@ fn brief_project(app: &tauri::AppHandle, id: &str) -> Result<(Brief, usize, usiz
         },
     );
     store(app, "briefs.json", &briefs)?;
-    let (added, closed) = with_tasks(app, |b| {
-        Ok(b.apply(
-            &format!("project:{id}"),
-            id,
-            &brief.tasks_new,
-            &brief.tasks_done,
-            now_ms(),
-            || owned::new_id().unwrap_or_else(|_| now_ms().to_string()),
-        ))
+    let added = with_journey(app, |j| {
+        brief
+            .steps
+            .iter()
+            .filter_map(|(code, line)| {
+                let n: usize = code.strip_prefix('S')?.parse().ok()?;
+                named.get(n.checked_sub(1)?).map(|s| (s, line))
+            })
+            .filter(|(s, line)| {
+                j.add(Step {
+                    project: id.into(),
+                    session: s.session.clone(),
+                    line: (*line).clone(),
+                    state: s.state.clone(),
+                    at: now_ms(),
+                })
+            })
+            .count()
     })?;
-    Ok((brief, added, closed))
+    Ok((brief.summary, added))
+}
+
+/// Changes the journey under a lock: analyses of two projects can end together.
+fn with_journey<T>(
+    app: &tauri::AppHandle,
+    change: impl FnOnce(&mut Journey) -> T,
+) -> Result<T, String> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _held = LOCK.lock().unwrap();
+    let mut journey: Journey = load(app, "journey.json");
+    let out = change(&mut journey);
+    store(app, "journey.json", &journey)?;
+    Ok(out)
 }
 
 #[derive(Serialize)]
 struct Analysis {
     summary: String,
-    added: usize,
-    closed: usize,
+    /// New journey lines.
+    steps: usize,
 }
 
-/// The owner's "analyze": a fresh summary of the project, its new tasks added and its finished tasks closed.
+/// The owner's "analyze": a fresh summary of the project, and the journey lines for what its sessions did since.
 #[tauri::command(async)]
 fn project_analyze(app: tauri::AppHandle, id: String) -> Result<Analysis, String> {
-    let (brief, added, closed) = brief_project(&app, &id)?;
-    Ok(Analysis {
-        summary: brief.summary,
-        added,
-        closed,
-    })
+    let (summary, steps) = brief_project(&app, &id)?;
+    Ok(Analysis { summary, steps })
+}
+
+/// Opens a project's folder in the file manager. Only a folder on this computer: an ssh project's is on its machine.
+#[tauri::command(async)]
+fn project_reveal(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let p = project(&app, &id)?;
+    if p.machine != "local" {
+        return Err(format!("its folder is on {}", p.machine));
+    }
+    if !std::path::Path::new(&p.path).is_dir() {
+        return Err(format!("{} is not on this computer any more", p.path));
+    }
+    open_externally(&p.path)
+}
+
+/// Opens a web link from a terminal in the default browser. Only http and https: anything else a program prints
+/// (file:, javascript:, a custom scheme) is not followed.
+#[tauri::command(async)]
+fn open_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("only web links open from here".into());
+    }
+    open_externally(&url)
+}
+
+/// Hands a folder or a link to the desktop's own opener (file manager, browser).
+fn open_externally(target: &str) -> Result<(), String> {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut child = overview_core::procs::program(opener)
+        .arg(target)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // the opener exits once it has handed the target over; waited on so it does not linger as a zombie
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -978,25 +1065,11 @@ fn summarizer(app: tauri::AppHandle) {
                                 *hash,
                             ),
                         };
-                        // the owner adds tasks with ✦ analyze; in the background a session only closes what it was handed
-                        let open = load::<Book>(&app, "tasks.json").normalized().sent_codes(id);
                         if excerpt.is_empty() {
                             continue;
                         }
-                        match summary::summarize(
-                            &settings.endpoint,
-                            &key,
-                            &name,
-                            &st,
-                            &excerpt,
-                            &open,
-                        ) {
+                        match summary::summarize(&settings.endpoint, &key, &name, &st, &excerpt) {
                             Ok(sum) => {
-                                if !open.is_empty() {
-                                    let _ = with_tasks(&app, |b| {
-                                        Ok(b.close_sent(id, &sum.tasks_done, now_ms()))
-                                    });
-                                }
                                 cache(&app).lock().unwrap().insert(
                                     id.clone(),
                                     Cached {
@@ -1074,6 +1147,8 @@ fn main() {
             agents,
             project_add,
             project_remove,
+            project_reveal,
+            open_url,
             project_rename,
             project_analyze,
             start,
