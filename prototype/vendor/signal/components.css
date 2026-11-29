@@ -256,6 +256,9 @@
    The current row is the selected surface; an unread row is set in ink with an accent dot in the fold column. Row
    actions (.sg-icon-btn in __actions) show on hover, on focus within, and on the current row. */
 .sg-nav { display: grid; align-content: start; gap: var(--sg-space-2); min-width: 0; }
+/* A parent row and its children as one section: a faint raised panel, so each folder reads as its own block. */
+.sg-nav__group { display: grid; gap: var(--sg-space-2); padding: var(--sg-space-2); background: var(--sg-surface-raised); border-radius: var(--sg-radius-lg); }
+.sg-nav__group > .sg-nav__children { margin-bottom: 0; }
 .sg-nav__item {
   appearance: none;
   position: relative;
@@ -290,8 +293,9 @@
 .sg-nav__actions > .sg-icon-btn { width: var(--sg-size-control-xs); height: var(--sg-size-control-xs); }
 
 /* A parent row starts with its fold button; its children line up under its label. */
-/* The fold is a 24px target (WCAG 2.2 target size) at the row's start; the chevron in it stays small. */
-.sg-nav__item:has(> .sg-nav__fold:first-child) { padding-inline-start: 0; gap: var(--sg-space-4); }
+/* The fold is a 24px target (WCAG 2.2 target size); the chevron in it stays small. */
+/* The fold keeps an inset from the row's edge, so its hover wash never touches it; a child's glyph stays under it. */
+.sg-nav__item:has(> .sg-nav__fold:first-child) { padding-inline-start: var(--sg-space-4); gap: var(--sg-space-2); }
 .sg-nav__item:has(> .sg-nav__fold:first-child) > .sg-nav__label { font-weight: var(--sg-font-weight-medium); color: var(--sg-text-primary); }
 .sg-nav__fold {
   appearance: none;
@@ -307,13 +311,20 @@
   border: 0;
   border-radius: var(--sg-radius-sm);
   cursor: pointer;
+  transition: background-color var(--sg-duration-fast) var(--sg-easing-standard), color var(--sg-duration-fast) var(--sg-easing-standard);
 }
+/* The fold is a button of its own inside the row, so it answers the pointer like an icon button. */
+.sg-nav__fold:hover { color: var(--sg-text-primary); background: var(--sg-state-hover-control); }
 .sg-nav__fold:disabled { visibility: hidden; }
 .sg-nav__fold > svg { width: var(--sg-size-icon-xs); height: var(--sg-size-icon-xs); transition: transform var(--sg-duration-disclosure) var(--sg-easing-standard); }
 .sg-nav__fold[aria-expanded="false"] > svg { transform: rotate(-90deg); }
-/* Children line up with their parent row: no indent, so a child's glyph sits under the parent's fold. */
+/* Children step in like a folder tree: a child's glyph sits under its parent's label, its highlight spans the row. */
 .sg-nav__children { display: grid; gap: var(--sg-border-width-hairline); margin: var(--sg-border-width-hairline) 0 var(--sg-space-4); }
-.sg-nav__children > .sg-nav__item { height: var(--sg-size-control-md); font: var(--sg-type-body-small); }
+.sg-nav__children > .sg-nav__item {
+  height: var(--sg-size-control-md);
+  padding-inline-start: calc(var(--sg-space-4) + var(--sg-size-control-sm) + var(--sg-space-2));
+  font: var(--sg-type-body-small);
+}
 .sg-nav__item.is-ended { color: var(--sg-text-subtle); }
 .sg-nav__item.is-unread { color: var(--sg-text-primary); }
 .sg-nav__item.is-unread > .sg-nav__label { font-weight: var(--sg-font-weight-medium); }
@@ -321,8 +332,8 @@
   content: "";
   position: absolute;
   top: 50%;
-  /* in the row's start gutter, before its glyph */
-  left: calc((var(--sg-space-8) - var(--sg-size-dot)) / 2);
+  /* under the parent's fold, in the child's indent */
+  left: calc(var(--sg-space-4) + (var(--sg-size-control-sm) - var(--sg-size-dot)) / 2);
   width: var(--sg-size-dot);
   height: var(--sg-size-dot);
   margin-top: calc(var(--sg-size-dot) / -2);
@@ -379,11 +390,13 @@
    between a few fixed views. A tab is a button that opens its document (aria-current on the open one) beside the
    button that closes it, so neither nests in the other. The open tab is ink on a faint wash, its 2px underline
    across its full width on the strip's hairline; __end holds what the bar says about the whole strip. */
+/* The hairline sits below the bar's own height, so the controls centre in an even space and their gaps above and
+   below come out whole at 1x (the tasks button was 11px above and 12px below). */
 .sg-tabstrip {
   display: flex;
   align-items: stretch;
   gap: var(--sg-space-2);
-  height: var(--sg-size-tab-bar);
+  height: calc(var(--sg-size-tab-bar) + var(--sg-border-width-hairline));
   margin: 0;
   padding: 0 var(--sg-space-8) 0 0;
   overflow-x: auto;
@@ -450,15 +463,18 @@
   width: var(--sg-size-control-sm);
   height: var(--sg-size-control-sm);
   margin: 0;
-  padding: 0;
+  /* A 24px target (WCAG 2.2 target size) whose hover wash is drawn 2px inside it: 7px clear of the tab's top and bottom
+     at 1x. Its hover sets background-color only, since the background shorthand would reset the clip. */
+  padding: var(--sg-space-2);
   color: var(--sg-text-subtle);
   background: none;
+  background-clip: content-box;
   border: 0;
-  border-radius: var(--sg-radius-sm);
+  border-radius: var(--sg-radius-md);
   cursor: pointer;
 }
 .sg-tabstrip__close > svg { width: var(--sg-size-icon-xs); height: var(--sg-size-icon-xs); }
-.sg-tabstrip__close:hover { color: var(--sg-text-primary); background: var(--sg-state-pressed); }
+.sg-tabstrip__close:hover { color: var(--sg-text-primary); background-color: var(--sg-state-pressed); }
 .sg-tabstrip__tab:not(:hover, :focus-within, :has(> .sg-tabstrip__open[aria-current]:not([aria-current="false"]))) > .sg-tabstrip__close { visibility: hidden; }
 .sg-tabstrip > .sg-icon-btn { align-self: center; }
 .sg-tabstrip__end { display: flex; flex: 1 0 auto; align-items: center; justify-content: flex-end; gap: var(--sg-space-8); min-width: 0; padding-inline-start: var(--sg-space-12); }
