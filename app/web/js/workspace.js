@@ -195,7 +195,7 @@ function renderSide() {
   for (const p of meta.projects) {
     const mine = ordered(p.id), isOpen = view.project === p.id, shut = !!folded[p.id], waits = mine.some((s) => needs(s) && unread(s));
     h += '<div class="sg-nav__group"><div class="sg-nav__item" data-project="' + p.id + '" role="link" tabindex="0" title="' + esc(placeOf(p)) + '"' + current(isOpen && activeTab() === OVER) + '>' +
-      '<button type="button" class="sg-nav__fold" data-fold="' + p.id + '" aria-expanded="' + !shut + '" aria-label="' + (shut ? 'Show' : 'Hide') + ' its sessions"' + (mine.length ? '' : ' disabled') + '>' + ICON.chev + '</button>' +
+      '<button type="button" class="sg-nav__fold" data-fold="' + p.id + '" aria-expanded="' + (!shut && mine.length > 0) + '" aria-label="' + (!mine.length ? 'No sessions' : shut ? 'Show its sessions' : 'Hide its sessions') + '"' + (mine.length ? '' : ' disabled') + '>' + ICON.chev + '</button>' +
       (renaming === p.id ? '<input class="sg-input sg-input--edit" id="sp-rename" value="' + esc(p.name) + '" aria-label="Project name" maxlength="60">' : '<span class="sg-nav__label">' + esc(p.name) + '</span>') +
       (p.machine !== 'local' ? '<span class="sg-nav__meta">' + esc(machineName(p.machine)) + '</span>' : '') + (waits ? stateIcon('wait') : '') +
       '<span class="sg-nav__actions">' + action('data-more="' + p.id + '"', 'Project menu', ICON.more) + action('data-plus="' + p.id + '"', 'New terminal or agent', MENU_ICON.agent) + '</span></div>';

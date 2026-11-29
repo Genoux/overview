@@ -273,6 +273,7 @@ p.pp__muted { font: var(--sg-type-body-small); }
 .pstart { position: absolute; inset: 0; display: grid; place-items: center; }
 .pstart .quiet { max-width: var(--sg-size-dialog-md); }
 .pstart__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--sg-overview-layout-start-tile-min-w), 1fr)); gap: var(--sg-space-8); width: 100%; margin-top: var(--sg-space-8); }
+.pstart__grid > .sg-btn { width: 100%; }
 #toast { cursor: pointer; }
 
 /* the Overview's task list: one group per project */
