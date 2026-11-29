@@ -1,5 +1,5 @@
 //! Claude Code: one JSONL file per session in `~/.claude/projects/<folder>/<session>.jsonl`.
-use crate::model::{clip, infer, project_of, Ask, Pending, Seen, Session};
+use crate::model::{clip, infer, project_of, wait_guessed, Ask, Pending, Seen, Session, State};
 use crate::tail::{first_lines, last_lines};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -262,6 +262,7 @@ pub fn read(path: &Path, quiet: u64, updated: u64) -> Option<Session> {
         updated,
         last_prompt,
         last_reply,
+        wait_guessed: state == State::Wait && wait_guessed(&seen),
         waiting_on,
         path: path.to_string_lossy().to_string(),
     })
