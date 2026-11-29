@@ -112,6 +112,12 @@ fn a_session_starts_survives_its_client_ends_and_resumes() {
     owned::forget(&root, &m.id).unwrap();
     assert!(owned::list(&root, &home).is_empty());
 
+    // a session ends from the list, with no terminal open on it
+    let m = launcher.start(&root, &project, "claude").unwrap();
+    assert!(owned::end(&root, &m.id).unwrap(), "the session did not end");
+    assert!(!owned::list(&root, &home)[0].live);
+    owned::forget(&root, &m.id).unwrap();
+
     // closing a running session's tab ends it and forgets it in one step
     let m = launcher.start(&root, &project, "claude").unwrap();
     assert!(owned::list(&root, &home)[0].live);

@@ -828,13 +828,14 @@ fn resize(id: String, cols: u16, rows: u16) -> Result<(), String> {
     send(&id, &overview_core::hold::resize_frame(cols, rows))
 }
 
-/// Ends the agent (the holder kills it and records its exit).
-#[tauri::command]
-fn stop(id: String) -> Result<(), String> {
-    send(
-        &id,
-        &overview_core::hold::frame(overview_core::hold::KILL, &[]),
-    )
+/// Ends the agent (the holder kills it and records its exit), whether or not its terminal is open.
+#[tauri::command(async)]
+fn stop(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    if owned::end(&sessions_dir(&app)?, &id)? {
+        Ok(())
+    } else {
+        Err("the session did not end".into())
+    }
 }
 
 /* ---------------- summaries: a background worker, a cache, and the settings ---------------- */

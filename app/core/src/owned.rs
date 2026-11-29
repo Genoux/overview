@@ -305,8 +305,9 @@ pub fn connect(root: &Path, id: &str) -> Result<UnixStream, String> {
     })
 }
 
-/// Ends a session if it still runs (waiting briefly for its holder to record it), then forgets it.
-pub fn close(root: &Path, id: &str) -> Result<(), String> {
+/// Ends a session if it still runs, over a connection of its own, so its terminal need not be open; waits briefly for
+/// its holder to record the exit. True once it has ended.
+pub fn end(root: &Path, id: &str) -> Result<bool, String> {
     let dir = dir_of(root, id)?;
     if is_live(&dir) {
         if let Ok(mut s) = UnixStream::connect(hold::socket(&dir)) {
@@ -318,7 +319,14 @@ pub fn close(root: &Path, id: &str) -> Result<(), String> {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let _ = std::fs::write(hold::exit_file(&dir), "closed");
+    }
+    Ok(!is_live(&dir))
+}
+
+/// Ends a session if it still runs, then forgets it. One whose holder did not answer is recorded as closed.
+pub fn close(root: &Path, id: &str) -> Result<(), String> {
+    if !end(root, id)? {
+        let _ = std::fs::write(hold::exit_file(&dir_of(root, id)?), "closed");
     }
     forget(root, id)
 }
