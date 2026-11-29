@@ -8,7 +8,8 @@ import { live, meta, act, refreshNow, where } from './source.js';
 import { fmtAgo, plural, renderParts } from './core.js';
 import { AGENTS, agentIcon, agentName, stateIcon } from './agents.js';
 import { taskRow, addField, taskClick, taskSubmit, openTasks, doneTasks, hasModel, autoAnalyze, removeTask } from './tasks.js';
-import { openMenu, menuAt, MENU_ICON } from './menu.js';
+import { openMenu, menuAt, menuShows, MENU_ICON } from './menu.js';
+import { registerSelect, selectTrigger } from './listbox.js';
 
 const tauri = typeof window !== 'undefined' && window.__TAURI__ && window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
@@ -16,14 +17,16 @@ const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const plain = (t) => String(t || '').replace(/[#*`>_]+/g, ' ').replace(/\s+/g, ' ').trim();
 const clip = (t, n) => { t = plain(t); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 const ago = (sec) => { const m = Math.max(0, Math.round((Date.now() / 1000 - sec) / 60)); return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; };
-const SPIN = '<span class="spinner" aria-hidden="true"></span>';
+const SPIN = stateIcon('run', { label: false });
 const OVER = 'overview';
 const STATE_WORD = { run: 'working', new: 'ready', wait: 'needs you', done: 'done', err: 'error', idle: 'asleep', ended: 'ended' };
 const ICON = {
   overview: '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11 3.5 6 6 1 3.5Z" fill="none" stroke="currentColor"/><path d="M1 6.5 6 9 11 6.5" fill="none" stroke="currentColor" opacity=".55"/></svg>',
   tasks: '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M3.8 6.1 5.3 7.6 8.2 4.6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
   project: '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 3.5h3l1 1h5v5h-9Z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>',
-  chev: '<svg class="sp__chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>',
+  close: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" stroke-width="1.3"/></svg>',
+  more: '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h.01M6 6h.01M9.5 6h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  chev: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>',
 };
 
 let hooks = { toast: () => {}, addTask: () => {}, addProject: () => {}, showOverview: () => {} };
@@ -61,12 +64,21 @@ const placeOf = (p) => (p.machine === 'local' ? where(p.path) : p.machine + ':' 
 
 /* ---------------- terminals ---------------- */
 const terms = new Map();   // session id -> { term, fit, el, attached, connecting }
+const ANSI = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+/** xterm.js draws on a canvas, so it takes Signal's colours as values: the 16 ANSI colours from --sg-terminal-*. */
+function terminalTheme() {
+  const css = getComputedStyle(document.documentElement), token = (name) => css.getPropertyValue('--sg-' + name).trim();
+  const capital = (name) => name[0].toUpperCase() + name.slice(1);
+  return Object.fromEntries([
+    ['background', token('surface-sunken')], ['foreground', token('text-primary')], ['cursor', token('text-primary')],
+    ['selectionBackground', token('selection-bg')], ['selectionInactiveBackground', token('selection-bg-inactive')],
+    ...ANSI.flatMap((name) => [[name, token('terminal-' + name)], ['bright' + capital(name), token('terminal-bright-' + name)]]),
+  ]);
+}
 function terminalFor(id) {
   if (terms.has(id)) return terms.get(id);
   const el = document.createElement('div'); el.className = 'term'; el.hidden = true; $('terms').append(el);
-  const css = getComputedStyle(document.documentElement), v = (n) => css.getPropertyValue(n).trim();
-  const term = new Terminal({ fontFamily: '"JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "Symbols Nerd Font Mono", ui-monospace, monospace', fontSize: 13, lineHeight: 1.15, cursorBlink: true, scrollback: 5000,
-    theme: { background: v('--sg-surface-sunken') || '#151517', foreground: v('--sg-text-primary') || '#e6e6e6', cursor: v('--sg-text-primary') || '#e6e6e6', selectionBackground: 'rgba(255,255,255,0.18)' } });
+  const term = new Terminal({ fontFamily: '"JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "Symbols Nerd Font Mono", ui-monospace, monospace', fontSize: 13, lineHeight: 1.15, cursorBlink: true, scrollback: 5000, theme: terminalTheme() });
   const fit = new FitAddon(); term.loadAddon(fit); term.open(el);
   // a link opens in the browser on Ctrl+click (Cmd on macOS), as in other terminals: a plain click stays the
   // program's (a TUI reads mouse clicks) and the start of a selection
@@ -161,39 +173,37 @@ function agentsOn(machine) {
 /** The "+" menu: a terminal, then every agent, the ones not installed on the project's machine greyed out. */
 export async function agentMenu(at, pid) {
   const p = project(pid); if (!p) return;
-  const m = $('amenu'), r = at instanceof Element ? at.getBoundingClientRect() : { left: at.x, bottom: at.y - 4 };
-  m.style.left = Math.min(r.left, innerWidth - 260) + 'px'; m.style.top = Math.min(r.bottom + 4, innerHeight - 320) + 'px';
-  const draw = (list) => {
-    m.innerHTML = '<div class="amenu__head">start in ' + esc(p.name) + '</div>' + Object.keys(AGENTS).map((a, i) => {
-      const off = a !== 'terminal' && Array.isArray(list) && !list.includes(a), wait = a !== 'terminal' && !list;
-      return '<button type="button" class="amenu__item' + (off ? ' is-off' : '') + '" data-start="' + a + '"' + (off || wait ? ' disabled' : '') + '>' + agentIcon(a, 'agent-icon--lg') + '<span class="amenu__name">' + esc(agentName(a)) + '<small>' + (wait ? 'checking…' : off ? 'not installed' : esc(AGENTS[a].what)) + '</small></span><kbd>' + (i + 1) + '</kbd></button>';
-    }).join('') + (list && list.error ? '<div class="amenu__note">' + esc(list.error) + '</div>' : '');
-  };
-  draw(null); m.hidden = false; m.dataset.project = pid; m.focus();
+  const items = (list) => Object.keys(AGENTS).map((a, i) => {
+    const off = a !== 'terminal' && Array.isArray(list) && !list.includes(a), checking = a !== 'terminal' && !list;
+    return { label: (a === 'terminal' ? 'open a terminal' : 'start ' + agentName(a)) + (off ? ' · not installed' : ''), icon: agentIcon(a), key: String(i + 1), disabled: off || checking, run: () => start(pid, a) };
+  });
+  openMenu(at, items(null));
   const list = await agentsOn(p.machine);
-  if (!m.hidden && m.dataset.project === pid) draw(list);
+  if (list && list.error) hooks.toast(list.error);
+  if (menuShows(items(null))) openMenu(at, items(list));
 }
-export const closeMenu = () => { $('amenu').hidden = true; };
 
 /* ---------------- the sidebar ---------------- */
 function renderSide() {
   const S = meta.sessions, waiting = S.filter((s) => needs(s) && unread(s)).length, open = openTasks().length;
-  const nav = (key, label, count, cls = '') => '<button type="button" class="side__nav' + (!view.project && hooks.overviewTab() === key ? ' is-on' : '') + '" data-nav="' + key + '">' + ICON[key === 'brief' ? 'overview' : 'tasks'] + '<span>' + label + '</span>' + (count ? '<b class="' + cls + '">' + count + '</b>' : '') + '</button>';
-  let h = '<nav class="side__top">' + nav('brief', 'Overview', waiting ? waiting + ' need you' : '', 'is-wait') + nav('tasks', 'Tasks', open || '') + '</nav>';
-  h += '<div class="side__head"><span>Projects</span><button type="button" class="side__add" data-addproject="1" title="Add project" aria-label="Add project">+</button></div><div class="side__list">';
-  if (!meta.projects.length) h += '<div class="side__empty"><p>No projects yet.</p><button class="sg-btn" type="button" data-addproject="1">Add project</button></div>';
+  const current = (on) => (on ? ' aria-current="page"' : '');
+  const nav = (key, label, count, tone = '') => '<button type="button" class="sg-nav__item" data-nav="' + key + '"' + current(!view.project && hooks.overviewTab() === key) + '>' + ICON[key === 'brief' ? 'overview' : 'tasks'] + '<span class="sg-nav__label">' + label + '</span>' + (count ? '<span class="sg-nav__count' + tone + '">' + count + '</span>' : '') + '</button>';
+  const action = (attr, label, glyph) => '<button type="button" class="sg-icon-btn" ' + attr + ' title="' + label + '" aria-label="' + label + '">' + glyph + '</button>';
+  let h = '<nav class="sg-nav" aria-label="Overview">' + nav('brief', 'Overview', waiting ? waiting + (waiting === 1 ? ' needs you' : ' need you') : '', ' sg-nav__count--wait') + nav('tasks', 'Tasks', open || '') + '</nav>';
+  h += '<div class="side__head"><div class="sg-section-head"><span>projects</span><span class="sg-section-head__count">' + meta.projects.length + '</span></div>' + action('data-addproject="1"', 'Add project', MENU_ICON.agent) + '</div><nav class="sg-nav side__list" aria-label="Projects">';
+  if (!meta.projects.length) h += '<div class="sg-empty"><div>No projects yet.</div><button class="sg-btn" type="button" data-addproject="1">add project</button></div>';
   for (const p of meta.projects) {
     const mine = ordered(p.id), isOpen = view.project === p.id, shut = folded[p.id] && !isOpen, waits = mine.some((s) => needs(s) && unread(s));
-    h += '<div class="sp' + (isOpen ? ' is-open' : '') + '"><div class="sp__row' + (isOpen && activeTab() === OVER ? ' is-on' : '') + '" data-project="' + p.id + '" role="button" tabindex="0" title="' + esc(placeOf(p)) + '">' +
-      '<button type="button" class="sp__fold' + (shut ? ' is-shut' : '') + '" data-fold="' + p.id + '" aria-label="' + (shut ? 'Show' : 'Hide') + ' its sessions"' + (mine.length ? '' : ' disabled') + '>' + ICON.chev + '</button>' +
-      (renaming === p.id ? '<input class="sp__rename" id="sp-rename" value="' + esc(p.name) + '" aria-label="Project name" maxlength="60">' : '<span class="sp__name">' + esc(p.name) + '</span>') + (p.machine !== 'local' ? '<span class="sp__machine">' + esc(machineName(p.machine)) + '</span>' : '') + (waits ? stateIcon('wait') : '') +
-      '<button type="button" class="sp__plus sp__more" data-more="' + p.id + '" title="Project menu" aria-label="Project menu">⋯</button><button type="button" class="sp__plus" data-plus="' + p.id + '" title="New terminal or agent" aria-label="New terminal or agent">+</button></div>';
-    if (!shut && mine.length) h += '<div class="sp__kids">' + mine.map((s) => {
-      return '<div class="ss' + (isOpen && activeTab() === s.id ? ' is-on' : '') + (s.live ? '' : ' is-ended') + (unread(s) ? ' is-unread' : '') + '" data-session="' + s.id + '" role="button" tabindex="0">' + agentIcon(s.agent) + '<span class="ss__title">' + esc(titleOf(s)) + '</span>' + (pinned.has(s.id) ? '<span class="pin" title="Pinned">' + MENU_ICON.pin + '</span>' : '') + '<span class="ss__age">' + (s.live ? ago(s.updated) : 'ended') + '</span>' + glyphOf(s) + '</div>';
-    }).join('') + '</div>';
-    h += '</div>';
+    h += '<div class="sg-nav__item" data-project="' + p.id + '" role="link" tabindex="0" title="' + esc(placeOf(p)) + '"' + current(isOpen && activeTab() === OVER) + '>' +
+      '<button type="button" class="sg-nav__fold" data-fold="' + p.id + '" aria-expanded="' + !shut + '" aria-label="' + (shut ? 'Show' : 'Hide') + ' its sessions"' + (mine.length ? '' : ' disabled') + '>' + ICON.chev + '</button>' +
+      (renaming === p.id ? '<input class="sg-input sg-input--edit" id="sp-rename" value="' + esc(p.name) + '" aria-label="Project name" maxlength="60">' : '<span class="sg-nav__label">' + esc(p.name) + '</span>') +
+      (p.machine !== 'local' ? '<span class="sg-nav__meta">' + esc(machineName(p.machine)) + '</span>' : '') + (waits ? stateIcon('wait') : '') +
+      '<span class="sg-nav__actions">' + action('data-more="' + p.id + '"', 'Project menu', ICON.more) + action('data-plus="' + p.id + '"', 'New terminal or agent', MENU_ICON.agent) + '</span></div>';
+    if (!shut && mine.length) h += '<div class="sg-nav__children">' + mine.map((s) => '<div class="sg-nav__item' + (s.live ? '' : ' is-ended') + (unread(s) ? ' is-unread' : '') + '" data-session="' + s.id + '" role="link" tabindex="0"' + current(isOpen && activeTab() === s.id) + '>' +
+      agentIcon(s.agent) + '<span class="sg-nav__label">' + esc(titleOf(s)) + '</span>' + (pinned.has(s.id) ? '<span class="pin" title="Pinned">' + MENU_ICON.pin + '</span>' : '') +
+      '<span class="sg-nav__meta">' + (s.live ? ago(s.updated) : 'ended') + '</span>' + glyphOf(s) + '</div>').join('') + '</div>';
   }
-  h += '</div>';
+  h += '</nav>';
   if (h !== sideHtml) { sideHtml = h; $('side').innerHTML = h; }
   const ri = $('sp-rename'); if (ri && document.activeElement !== ri) { ri.focus(); ri.select(); }
 }
@@ -205,16 +215,22 @@ const machineName = (alias) => (alias === 'local' ? meta.host || 'this computer'
 /* ---------------- a project: tabs, its overview, a session ---------------- */
 function renderTabs(p) {
   const tab = activeTab(), mine = ordered(p.id), open = openTasks(p.id), urgent = open.filter((t) => t.priority === 'critical' || t.priority === 'high').length, fresh = panelOpen && panelTab === 'journey' ? 0 : newSteps(p.id);
-  const h = mine.map((s) => '<button class="ptab' + (s.id === tab ? ' is-on' : '') + (s.live ? '' : ' is-ended') + (unread(s) ? ' is-unread' : '') + '" type="button" role="tab" aria-selected="' + (s.id === tab) + '" data-tab="' + s.id + '" title="' + esc(titleOf(s) + ' · ' + STATE_WORD[stateOf(s)] + (s.branch ? ' · ⎇ ' + s.branch : '')) + '">' + agentIcon(s.agent) + '<span class="ptab__name">' + esc(titleOf(s)) + '</span>' + glyphOf(s) + (pinned.has(s.id) ? '<span class="pin" title="Pinned">' + MENU_ICON.pin + '</span>' : '<span class="ptab__x" data-close="' + s.id + '" title="Close" aria-label="Close">×</span>') + '</button>').join('') +
-    '<button class="ptab ptab--add" type="button" data-plus="' + p.id + '" title="New terminal or agent (Ctrl+Shift+T: terminal)" aria-label="New terminal or agent">+</button><span class="ptabs__where">' + esc(placeOf(p)) + '</span>' +
-    '<button class="ptool' + (panelOpen ? ' is-on' : '') + '" type="button" data-panel="toggle" title="' + (fresh ? plural(fresh, 'new line', 'new lines') + ' in the journey · ' : '') + 'Journey and tasks (Ctrl+Shift+P)">' + ICON.tasks + '<span>tasks</span>' + (fresh ? '<i class="ptool__new" aria-label="' + plural(fresh, 'new line', 'new lines') + ' in the journey"></i>' : '') + (open.length ? '<b class="' + (urgent ? 'is-urgent' : '') + '">' + open.length + '</b>' : '') + '</button>';
+  const tabOf = (s) => '<div class="sg-tabstrip__tab' + (unread(s) ? ' is-unread' : '') + '">' +
+    '<button type="button" class="sg-tabstrip__open" data-tab="' + s.id + '"' + (s.id === tab ? ' aria-current="page"' : '') + ' title="' + esc(titleOf(s) + ' · ' + STATE_WORD[stateOf(s)] + (s.branch ? ' · ⎇ ' + s.branch : '')) + '">' +
+    agentIcon(s.agent) + '<span class="sg-tabstrip__label">' + esc(titleOf(s)) + '</span>' + glyphOf(s) + (pinned.has(s.id) ? '<span class="pin" title="Pinned">' + MENU_ICON.pin + '</span>' : '') + '</button>' +
+    (pinned.has(s.id) ? '' : '<button type="button" class="sg-tabstrip__close" data-close="' + s.id + '" title="Close" aria-label="Close ' + esc(titleOf(s)) + '">' + ICON.close + '</button>') + '</div>';
+  const counts = [open.length ? String(open.length) : '', fresh ? fresh + ' new' : ''].filter(Boolean).join(' · ');
+  const h = mine.map(tabOf).join('') +
+    '<button class="sg-icon-btn" type="button" data-plus="' + p.id + '" title="New terminal or agent (Ctrl+Shift+T: terminal)" aria-label="New terminal or agent">' + MENU_ICON.agent + '</button>' +
+    '<div class="sg-tabstrip__end"><span class="sg-tabstrip__meta">' + esc(placeOf(p)) + '</span>' +
+    '<button class="sg-btn sg-btn--ghost" type="button" data-panel="toggle" aria-pressed="' + panelOpen + '" title="' + (fresh ? plural(fresh, 'new line', 'new lines') + ' in the journey · ' : '') + 'Journey and tasks (Ctrl+Shift+P)">' + ICON.tasks + 'tasks' + (counts ? '<span class="sg-tabstrip__count">' + counts + '</span>' : '') + '</button></div>';
   if (h !== tabsHtml) { tabsHtml = h; $('ptabs').innerHTML = h; }
 }
 
 /* ---------------- a project with no session yet: what can be started there ---------------- */
 function renderStart(p) {
   const h = '<div class="pstart"><div class="quiet"><h3>' + esc(p.name) + '</h3><p>' + esc(placeOf(p)) + '</p><div class="pstart__grid">' +
-    Object.keys(AGENTS).map((a, i) => '<button type="button" class="pstart__agent" data-start="' + a + '">' + agentIcon(a, 'agent-icon--lg') + '<span>' + esc(agentName(a)) + '</span><kbd>' + (i + 1) + '</kbd></button>').join('') +
+    Object.keys(AGENTS).map((a, i) => '<button type="button" class="sg-btn sg-btn--lg" data-start="' + a + '">' + agentIcon(a) + '<span>' + esc(agentName(a)) + '</span><kbd>' + (i + 1) + '</kbd></button>').join('') +
     '</div><p class="quiet__next">Agents not installed on this machine say so when started. Later, + in the tab bar starts more.</p></div></div>';
   if ($('pover').dataset.pid !== p.id || !$('pover').childElementCount) { $('pover').dataset.pid = p.id; $('pover').innerHTML = h; }
 }
@@ -223,29 +239,33 @@ function renderStart(p) {
    (the journey) and the owner's own tasks ---------------- */
 let panelOpen = false, analyzing = false, panelKey = '', showDone = false, panelTab = 'journey', journeyOf = null;
 const clock = (ms) => { const d = new Date(ms), today = new Date().toDateString() === d.toDateString(); return today ? d.toTimeString().slice(0, 5) : ago(ms / 1000); };
-const sessionTag = (id) => { const s = meta.sessions.find((x) => x.id === id); return '<span class="jn__who">' + (s ? agentIcon(s.agent) : '') + '<span>' + esc(s ? titleOf(s) : 'ended session') + '</span></span>'; };
 /** Each running agent: its state and the last thing it did, a way back into it. */
 function nowBlock(pid) {
   const lastLine = (id) => { const mine = meta.journey.filter((j) => j.session === id); return mine.length ? mine[mine.length - 1].line : ''; };
   const live = sessionsOf(pid).filter((s) => s.agent !== 'terminal' && s.live);
   if (!live.length) return '';
-  return '<section class="pp__sec"><h3>now</h3>' + live.map((s) => '<button type="button" class="pp__session" data-tab="' + s.id + '" title="Open this session">' + glyphOf(s) + '<span><b>' + esc(titleOf(s)) + '</b><em>' + esc(lastLine(s.id) || plain((s.summary && (s.summary.needs || s.summary.next)) || s.last_reply || STATE_WORD[stateOf(s)])) + '</em></span><i class="pp__go" aria-hidden="true">→</i></button>').join('') + '</section>';
+  return '<section class="sg-popover__section"><h3 class="sg-popover__title">now · ' + live.length + '</h3>' + live.map((s) => '<button type="button" class="sg-row" data-tab="' + s.id + '" title="Open this session">' + glyphOf(s) + '<span class="sg-row__title">' + esc(titleOf(s)) + '</span><span class="sg-row__age">' + ago(s.updated) + '</span><span class="sg-row__meta">' + esc(lastLine(s.id) || plain((s.summary && (s.summary.needs || s.summary.next)) || s.last_reply || STATE_WORD[stateOf(s)])) + '</span></button>').join('') + '</section>';
 }
 /** The project's journey, newest first; a session's tag shows that session's lines only, a line opens its session. */
 function journeyBlock(pid, model) {
   const all = meta.journey.filter((j) => j.project === pid), shown = (journeyOf ? all.filter((j) => j.session === journeyOf) : all).slice().reverse();
   // with two sessions or more, the header filters to one of them; the lines say who wrote them either way
   const who = [...new Set(all.map((j) => j.session))], named = journeyOf && meta.sessions.find((x) => x.id === journeyOf);
-  const head = '<h3>journey' + (who.length > 1 ? '<button type="button" class="jn__filter" data-jfilter="1" aria-haspopup="menu">' + esc(journeyOf ? (named ? titleOf(named) : 'ended session') : 'all sessions') + ' ▾</button>' : '') + '</h3>';
-  if (!all.length) return '<section class="pp__sec">' + head + '<p class="pp__muted">' + (model ? 'Each time an agent here finishes a turn, a line about what it did lands here.' : 'Add an OpenRouter key in Settings: then each time an agent finishes a turn, a line about what it did lands here.') + '</p></section>';
-  return '<section class="pp__sec">' + head + '<ol class="jn">' + shown.slice(0, 60).map((j) => '<li class="jn__step' + (j.state === 'wait' ? ' is-wait' : '') + '"><button type="button" class="jn__line" data-tab="' + esc(j.session) + '" title="' + esc(j.line) + '">' + esc(j.line) + '</button><span class="jn__meta"><time>' + clock(j.at) + '</time>' + (journeyOf ? '' : sessionTag(j.session)) + '</span></li>').join('') + '</ol></section>';
+  const head = '<div class="jn__head"><h3 class="sg-popover__title" id="jn-label">journey · ' + shown.length + '</h3>' + (who.length > 1 ? selectTrigger('journey', journeyOf ? (named ? titleOf(named) : 'ended session') : 'all sessions', { id: 'jn-filter', labelledby: 'jn-label' }) : '') + '</div>';
+  if (!all.length) return '<section class="sg-popover__section">' + head + '<p class="pp__muted">' + (model ? 'Each time an agent here finishes a turn, a line about what it did lands here.' : 'Add an OpenRouter key in Settings: then each time an agent finishes a turn, a line about what it did lands here.') + '</p></section>';
+  const step = (j) => { const s = session(j.session);
+    return '<li><button type="button" class="sg-row" data-tab="' + esc(j.session) + '" title="' + esc(j.line) + '">' + (j.state === 'wait' ? stateIcon('wait') : agentIcon(s ? s.agent : 'terminal')) +
+      '<span class="sg-row__title">' + esc(j.line) + '</span><span class="sg-row__age">' + clock(j.at) + '</span>' + (journeyOf ? '' : '<span class="sg-row__meta">' + esc(s ? titleOf(s) : 'ended session') + '</span>') + '</button></li>'; };
+  return '<section class="sg-popover__section">' + head + '<ol class="jn">' + shown.slice(0, 60).map(step).join('') + '</ol></section>';
 }
 /** The journey's filter: all sessions, or one of those that wrote in it. */
-function journeyMenu(at) {
-  const pid = view.project, ids = [...new Set(meta.journey.filter((j) => j.project === pid).map((j) => j.session))].reverse();
-  const item = (id, label) => ({ label, icon: journeyOf === id ? MENU_ICON.read : MENU_ICON.none, run: () => { journeyOf = id; render(); } });
-  openMenu(at, [item(null, 'All sessions'), '-', ...ids.map((id) => { const s = session(id); return item(id, s ? titleOf(s) : 'ended session'); })]);
-}
+registerSelect('journey', {
+  options: () => {
+    const ids = [...new Set(meta.journey.filter((j) => j.project === view.project).map((j) => j.session))].reverse();
+    return [null, ...ids].map((id) => { const s = id && session(id); return { value: id, label: !id ? 'all sessions' : s ? titleOf(s) : 'ended session', selected: journeyOf === id }; });
+  },
+  choose: (id) => { journeyOf = id; render(); },
+});
 function renderPanel(p) {
   const el = $('ppanel'); el.hidden = !panelOpen || !p; if (el.hidden) return;
   const agents = sessionsOf(p.id).filter((s) => s.agent !== 'terminal'), open = openTasks(p.id), done = doneTasks(p.id), brief = (meta.briefs || {})[p.id];
@@ -259,17 +279,17 @@ function renderPanel(p) {
     ? '<p class="pp__brief" title="' + esc(brief.summary) + '">' + esc(brief.summary) + '</p><span class="pp__muted">updated ' + fmtAgo(Math.round((Date.now() - brief.at) / 60000)) + '</span>'
     : '<p class="pp__muted">' + (agents.length ? (model ? 'Press ✦ update for where the whole project stands.' : 'Add an OpenRouter key in Settings for a summary of the whole project.') : 'Nothing has run here yet.') + '</p>';
   const parts = [];
-  let h = '<header class="pp__head"><div><h2>' + esc(p.name) + '</h2><span class="pp__muted">' + esc(placeOf(p)) + '</span></div>' +
-    (model ? '<button type="button" class="sg-btn pp__analyze" data-analyze="' + p.id + '"' + (busy ? ' disabled' : '') + ' title="Ask the model where this project stands, and add what its sessions did to the journey">' + (busy ? SPIN + (analyzing ? ' updating' : ' reading sessions') : '✦ update') + '</button>' : '') +
-    '<button type="button" class="pp__close sg-icon-btn" data-panel="close" aria-label="Close">' + '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 3.5l5 5M8.5 3.5l-5 5" stroke="currentColor" stroke-width="1.3"/></svg></button></header>';
-  parts.push(h, '<section class="pp__sec"><h3>summary</h3>' + stands + '</section>');
-  h = '<div class="sg-tabs pp__tabs" role="tablist"><button class="sg-tab" role="tab" type="button" data-ptab="journey" aria-selected="' + (panelTab === 'journey') + '">journey</button><button class="sg-tab" role="tab" type="button" data-ptab="tasks" aria-selected="' + (panelTab === 'tasks') + '">tasks' + (open.length ? ' <span class="sg-tab__count">' + open.length + '</span>' : '') + '</button></div>';
+  let h = '<header class="sg-popover__section pp__head"><div><h2>' + esc(p.name) + '</h2><span class="pp__muted">' + esc(placeOf(p)) + '</span></div>' +
+    (model ? '<button type="button" class="sg-btn" data-analyze="' + p.id + '"' + (busy ? ' disabled' : '') + ' title="Ask the model where this project stands, and add what its sessions did to the journey">' + (busy ? SPIN + (analyzing ? ' updating' : ' reading sessions') : '✦ update') + '</button>' : '') +
+    '<button type="button" class="sg-icon-btn" data-panel="close" aria-label="Close">' + '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 3.5l5 5M8.5 3.5l-5 5" stroke="currentColor" stroke-width="1.3"/></svg></button></header>';
+  parts.push(h, '<section class="sg-popover__section"><h3 class="sg-popover__title">summary</h3>' + stands + '</section>');
+  h = '<div class="sg-tabs" role="tablist"><button class="sg-tab" role="tab" type="button" data-ptab="journey" aria-selected="' + (panelTab === 'journey') + '">journey</button><button class="sg-tab" role="tab" type="button" data-ptab="tasks" aria-selected="' + (panelTab === 'tasks') + '">tasks' + (open.length ? ' <span class="sg-tab__count">' + open.length + '</span>' : '') + '</button></div>';
   parts.push(h);
   if (panelTab === 'journey') { journeyRead(p.id); parts.push(nowBlock(p.id), journeyBlock(p.id, model)); }
   else {
-    parts.push('<section class="pp__sec">' + addField(p.id, 'A note for later · ! high · !! critical') +
+    parts.push('<section class="sg-popover__section">' + addField(p.id, 'A note for later · ! high · !! critical') +
       (open.length ? '<div class="tk-list">' + open.map(taskRow).join('') + '</div>' : '<p class="pp__muted">Your own list for this project: what to pick up next, what to check tomorrow.</p>') + '</section>');
-    if (done.length) parts.push('<section class="pp__sec"><button type="button" class="pp__toggle" data-showdone="1">' + (showDone ? '▾' : '▸') + ' done <span>' + done.length + '</span></button>' + (showDone ? '<div class="tk-list">' + done.slice(0, 20).map(taskRow).join('') + '</div>' : '') + '</section>');
+    if (done.length) parts.push('<section class="sg-popover__section"><button type="button" class="sg-link sg-link--subtle" data-showdone="1" aria-expanded="' + showDone + '">' + (showDone ? 'hide' : 'show') + ' done · ' + done.length + '</button>' + (showDone ? '<div class="tk-list">' + done.slice(0, 20).map(taskRow).join('') + '</div>' : '') + '</section>');
   }
   renderParts(el, parts);
   if (keep !== null) { const i = el.querySelector('.tk-add input'); if (i) { i.value = keep; i.focus(); } }
@@ -297,14 +317,14 @@ let renaming = null;
 function projectActions(pid, at) {
   const p = project(pid); if (!p) return [];
   return [
-    { label: 'New terminal', icon: MENU_ICON.terminal, run: () => start(pid, 'terminal') },
-    { label: 'New agent…', icon: MENU_ICON.agent, run: () => agentMenu(at, pid) },
+    { label: 'new terminal', icon: MENU_ICON.terminal, run: () => start(pid, 'terminal') },
+    { label: 'new agent…', icon: MENU_ICON.agent, run: () => agentMenu(at, pid) },
     '-',
-    { label: 'Rename', icon: MENU_ICON.rename, run: () => { renaming = pid; renderSide(); } },
-    p.machine === 'local' && { label: 'Show folder', icon: MENU_ICON.folder, run: async () => { const r = await act('project_reveal', null, { id: pid }); if (!r.ok) hooks.toast(r.error); } },
-    { label: 'Tasks and summary', icon: MENU_ICON.tasks, run: () => { openProject(pid); togglePanel(true); } },
+    { label: 'rename', icon: MENU_ICON.rename, run: () => { renaming = pid; renderSide(); } },
+    p.machine === 'local' && { label: 'show folder', icon: MENU_ICON.folder, run: async () => { const r = await act('project_reveal', null, { id: pid }); if (!r.ok) hooks.toast(r.error); } },
+    { label: 'tasks and summary', icon: MENU_ICON.tasks, run: () => { openProject(pid); togglePanel(true); } },
     '-',
-    { label: 'Remove project', icon: MENU_ICON.remove, danger: true, confirm: 'Click again to remove', run: () => removeProject(pid) },
+    { label: 'remove project', icon: MENU_ICON.remove, danger: true, confirm: 'click again to remove', run: () => removeProject(pid) },
   ];
 }
 async function removeProject(pid) {
@@ -317,14 +337,14 @@ function sessionActions(id) {
   const s = session(id); if (!s) return [];
   const agent = s.agent !== 'terminal';
   return [
-    pinned.has(id) ? { label: 'Unpin', icon: MENU_ICON.pin, run: () => { pinned.delete(id); savePinned(); render(); } }
-      : { label: 'Pin', icon: MENU_ICON.pin, run: () => { pinned.add(id); savePinned(); render(); } },
-    agent && s.live && (unread(s) ? { label: 'Mark as read', icon: MENU_ICON.read, run: () => { markRead(id); render(); } }
-      : { label: 'Mark as unread', icon: MENU_ICON.unread, run: () => { seen[id] = UNREAD; saveSeen(); render(); } }),
+    pinned.has(id) ? { label: 'unpin', icon: MENU_ICON.pin, run: () => { pinned.delete(id); savePinned(); render(); } }
+      : { label: 'pin', icon: MENU_ICON.pin, run: () => { pinned.add(id); savePinned(); render(); } },
+    agent && s.live && (unread(s) ? { label: 'mark as read', icon: MENU_ICON.read, run: () => { markRead(id); render(); } }
+      : { label: 'mark as unread', icon: MENU_ICON.unread, run: () => { seen[id] = UNREAD; saveSeen(); render(); } }),
     '-',
-    !s.live && { label: agent ? 'Resume' : 'Reopen', icon: MENU_ICON.resume, run: () => { openSession(id); resumeSession(s); } },
-    s.live && { label: agent ? 'End session' : 'Close terminal', icon: MENU_ICON.stop, danger: true, confirm: 'Click again to end', run: () => endSession(id) },
-    !s.live && { label: 'Remove', icon: MENU_ICON.remove, danger: true, run: () => closeSession(id) },
+    !s.live && { label: agent ? 'resume' : 'reopen', icon: MENU_ICON.resume, run: () => { openSession(id); resumeSession(s); } },
+    s.live && { label: agent ? 'end session' : 'close terminal', icon: MENU_ICON.stop, danger: true, confirm: 'click again to end', run: () => endSession(id) },
+    !s.live && { label: 'remove', icon: MENU_ICON.remove, danger: true, run: () => closeSession(id) },
   ];
 }
 async function endSession(id) {
@@ -337,10 +357,10 @@ function taskActions(card) {
   const press = (sel) => { const b = card.querySelector(sel); return b && (() => b.click()); };
   const done = card.classList.contains('is-done');
   return [
-    press('[data-tcheck]') && { label: done ? 'Reopen' : 'Mark as done', icon: done ? MENU_ICON.undo : MENU_ICON.read, run: press('[data-tcheck]') },
-    press('[data-tsend]') && { label: 'Send to agent', icon: MENU_ICON.send, run: press('[data-tsend]') },
+    press('[data-tcheck]') && { label: done ? 'reopen' : 'mark as done', icon: done ? MENU_ICON.undo : MENU_ICON.read, run: press('[data-tcheck]') },
+    press('[data-tsend]') && { label: 'send to agent', icon: MENU_ICON.send, run: press('[data-tsend]') },
     '-',
-    { label: 'Remove', icon: MENU_ICON.remove, danger: true, run: () => removeTask(card.dataset.task, hooks.toast) },
+    { label: 'remove', icon: MENU_ICON.remove, danger: true, run: () => removeTask(card.dataset.task, hooks.toast) },
   ];
 }
 
@@ -433,7 +453,6 @@ export function initWorkspace(h) {
     const an = e.target.closest('[data-analyze]'); if (an) { analyze(an.dataset.analyze); return; }
     if (e.target.closest('[data-showdone]')) { showDone = !showDone; panelKey = ''; render(); return; }
     const pt = e.target.closest('[data-ptab]'); if (pt) { panelTab = pt.dataset.ptab; render(); return; }
-    const jf = e.target.closest('[data-jfilter]'); if (jf) { journeyMenu(jf); return; }
     // a session that was closed since its line was written has no tab to open
     // opening a session puts the panel away and shows the end of its terminal, where its last turn ended (the
     // terminal keeps no marks of where each turn began, so an older line cannot scroll to its own turn)
@@ -447,7 +466,7 @@ export function initWorkspace(h) {
   });
   $('ppanel').addEventListener('submit', (e) => taskSubmit(e, hooks.toast));
   // the panel floats: a click anywhere else, or Esc, puts it away
-  document.addEventListener('mousedown', (e) => { if (panelOpen && !e.target.closest('#ppanel') && !e.target.closest('[data-panel]') && !e.target.closest('#toast') && !e.target.closest('#amenu, #cmenu')) togglePanel(false); });
+  document.addEventListener('mousedown', (e) => { if (panelOpen && !e.target.closest('#ppanel') && !e.target.closest('[data-panel]') && !e.target.closest('#toast') && !e.target.closest('#cmenu, #listbox')) togglePanel(false); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && panelOpen && !e.defaultPrevented) togglePanel(false); });
   // a toast about a session opens it
   $('toast').addEventListener('click', () => { if (toastFor) openSession(toastFor); });
@@ -456,14 +475,6 @@ export function initWorkspace(h) {
     const s = session(activeTab()); if (!s) return;
     if (a === 'resume') resumeSession(s);
   });
-  $('amenu').addEventListener('click', (e) => { const b = e.target.closest('[data-start]'); if (b && !b.disabled) { const pid = $('amenu').dataset.project; closeMenu(); start(pid, b.dataset.start); } });
-  $('amenu').addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeMenu(); return; }
-    const b = /^[1-9]$/.test(e.key) && $('amenu').querySelectorAll('[data-start]')[+e.key - 1];
-    if (b && !b.disabled) { e.preventDefault(); b.click(); }
-  });
-  $('amenu').tabIndex = -1;
-  document.addEventListener('mousedown', (e) => { if (!$('amenu').hidden && !e.target.closest('#amenu') && !e.target.closest('[data-plus]') && !e.target.closest('#cmenu')) closeMenu(); });
   new ResizeObserver(() => fitNow()).observe($('terms'));
   window.addEventListener('resize', fitNow);
   render();

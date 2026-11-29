@@ -1,16 +1,16 @@
-// Ctrl+K searches everything (projects, sessions, actions). "Add project" browses folders on this computer or a
-// machine: typing filters the folders of the current one, Enter goes into the highlighted folder, Backspace past a
-// "/" goes back up, and "Add project" (Ctrl+Enter) adds the folder you are in and opens a terminal there.
+// Ctrl+K searches everything (projects, sessions, actions) in Signal's palette. "Add project" browses folders on this
+// computer or a machine: typing filters the folders of the current one, Enter goes into the highlighted folder,
+// Backspace past a "/" goes back up, and "add project" (Ctrl+Enter) adds the folder you are in and opens a terminal there.
 import { live, meta, act, where } from './source.js';
 import { agentIcon, agentName } from './agents.js';
-import { openMenu, MENU_ICON } from './menu.js';
+import { activate, registerSelect, selectTrigger } from './listbox.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const SPIN = '<span class="spinner" aria-hidden="true"></span>';
 const FOLDER = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 3.5h3l1 1h5v5h-9Z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>';
 const UP = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 9.5v-7M3 5.5l3-3 3 3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const BOLT = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M6.5 1 2.5 7h3l-1 4 4-6h-3Z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>';
+const CROSS = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" stroke-width="1.5"/></svg>';
 
 /** Fuzzy match: every query character in order. Returns a score (higher is better) and the matched positions, or null. */
 export function fuzzy(query, text) {
@@ -28,19 +28,27 @@ const marked = (text, at) => { const set = new Set(at); return [...text].map((c,
 
 let hooks = { toast: () => {}, openProject: () => {}, openSession: () => {}, start: async () => null, showOverview: () => {}, openSettings: () => {}, addMachine: () => {}, addTask: () => {} };
 
+/** Mounts an overlay with its scrim and remembers what had focus; the returned function closes it and gives focus back. */
+function mount(overlay, backdrop) {
+  const before = document.activeElement;
+  backdrop.hidden = false; overlay.hidden = false;
+  return () => {
+    if (overlay.contains(document.activeElement)) document.activeElement.blur();
+    overlay.hidden = true; backdrop.hidden = true;
+    if (before && before.isConnected && before.focus) before.focus();
+  };
+}
+
 /* ---------------- Ctrl+K ---------------- */
-let pal = { items: [], sel: -1 };
-const pickable = (items) => items.map((x, i) => (x.run ? i : -1)).filter((i) => i >= 0);
-function drawList(el, items, sel) {
-  el.innerHTML = items.map((x, i) => (x.head ? '<li class="fl-head">' + esc(x.head) + '</li>' : x.note ? '<li class="fl-note">' + x.note + '</li>'
-    : '<li class="fl-item' + (i === sel ? ' is-sel' : '') + '" data-i="' + i + '" role="option" aria-selected="' + (i === sel) + '">' + (x.icon || '') + '<span class="fl-main">' + x.html + '</span>' + (x.sub ? '<span class="fl-sub">' + x.sub + '</span>' : '') + (x.key ? '<kbd>' + x.key + '</kbd>' : '') + '</li>')).join('');
-  const s = el.querySelector('.is-sel'); if (s) s.scrollIntoView({ block: 'nearest' });
-}
+let pal = { results: [], active: -1, close: null };
+const SESSION_WORD = (s) => (!s.live ? 'ended' : s.state === 'wait' ? 'needs you' : 'running');
 export function openPalette() {
+  if (pal.close) return;
   closeAddProject();
-  $('palette').hidden = false; $('pal-q').value = ''; renderPalette(); $('pal-q').focus();
+  pal.close = mount($('palette'), $('palette-backdrop'));
+  $('pal-q').value = ''; renderPalette(); $('pal-q').focus();
 }
-export const closePalette = () => { $('palette').hidden = true; };
+export function closePalette() { if (pal.close) { const close = pal.close; pal.close = null; close(); } }
 function renderPalette() {
   const q = $('pal-q').value.trim();
   const actions = [
@@ -53,21 +61,29 @@ function renderPalette() {
   ];
   const scored = (arr, text) => arr.map((x) => ({ x, m: fuzzy(q, text(x)) })).filter((r) => r.m).sort((a, b) => b.m.score - a.m.score);
   const name = (s) => { const p = meta.projects.find((x) => x.id === s.project); return (p ? p.name + ' · ' : '') + (s.agent === 'terminal' ? 'terminal' : (s.summary && s.summary.title) || s.title || agentName(s.agent)); };
-  const items = [];
-  const projects = scored(meta.projects, (p) => p.name).slice(0, 8);
-  const sessions = scored(meta.sessions, name).slice(0, 8);
-  const acts = scored(actions, (a) => a.label);
-  if (projects.length) { items.push({ head: 'projects' }); for (const { x: p, m } of projects) items.push({ icon: FOLDER, html: marked(p.name, m.at), sub: esc(p.machine === 'local' ? where(p.path) : p.machine + ':' + p.path), run: () => hooks.openProject(p.id) }); }
-  if (sessions.length) { items.push({ head: 'sessions' }); for (const { x: s, m } of sessions) items.push({ icon: agentIcon(s.agent), html: marked(name(s), m.at), sub: s.live ? (s.state === 'wait' ? 'needs you' : 'running') : 'ended', run: () => hooks.openSession(s.id) }); }
-  if (acts.length) { items.push({ head: 'actions' }); for (const { x: a, m } of acts) items.push({ icon: BOLT, html: marked(a.label, m.at), run: a.run }); }
-  if (!items.length) items.push({ note: 'Nothing matches “' + esc(q) + '”.' });
-  pal.items = items; pal.sel = pickable(items)[0] ?? -1;
-  drawList($('pal-list'), items, pal.sel);
+  const groups = [
+    ['projects', scored(meta.projects, (p) => p.name).slice(0, 8).map(({ x: p, m }) => ({ icon: FOLDER, title: marked(p.name, m.at), meta: p.machine === 'local' ? where(p.path) : p.machine + ':' + p.path, run: () => hooks.openProject(p.id) }))],
+    ['sessions', scored(meta.sessions, name).slice(0, 8).map(({ x: s, m }) => ({ icon: agentIcon(s.agent), title: marked(name(s), m.at), meta: SESSION_WORD(s), run: () => hooks.openSession(s.id) }))],
+    ['actions', scored(actions, (a) => a.label).map(({ x: a, m }) => ({ icon: BOLT, title: marked(a.label, m.at), run: a.run }))],
+  ].filter(([, results]) => results.length);
+  pal.results = groups.flatMap(([, results]) => results);
+  let at = 0;
+  $('pal-list').innerHTML = groups.map(([head, results]) => '<li class="sg-palette__group" role="presentation">' + head + '</li>' +
+    results.map((r) => '<li class="sg-palette__item" role="option" id="pal-' + at + '" data-at="' + at++ + '" aria-selected="false">' + r.icon +
+      '<span class="sg-palette__title">' + r.title + '</span>' + (r.meta ? '<span class="sg-palette__meta">' + esc(r.meta) + '</span>' : '') + '</li>').join('')).join('');
+  $('pal-list').hidden = !pal.results.length;
+  $('pal-empty').hidden = !!pal.results.length;
+  $('pal-empty').textContent = pal.results.length ? '' : 'Nothing matches “' + q + '”. Try a project, a session or an action.';
+  $('pal-q').setAttribute('aria-expanded', String(!!pal.results.length));
+  movePalette(0, true);
 }
-function choosePalette(i) { const x = pal.items[i]; if (!x || !x.run) return; closePalette(); x.run(); }
+function movePalette(index, absolute) {
+  pal.active = activate($('pal-q'), $('pal-list'), absolute ? index : pal.active + index, { selectActive: true });
+}
+function choosePalette(at) { const result = pal.results[at]; if (!result) return; closePalette(); result.run(); }
 
 /* ---------------- Add project ---------------- */
-let ap = { machine: 'local', dir: '~', items: [], sel: 0, req: 0, cache: new Map(), listing: null };
+let ap = { machine: 'local', dir: '~', items: [], active: 0, req: 0, cache: new Map(), listing: null, close: null };
 
 /** The folder part and the filter part of what was typed. "~/Pro" -> ["~", "Pro"]; "Projects/jo" -> ["~/Projects", "jo"]:
  *  a path that starts with neither "/" nor "~" is read from home. */
@@ -86,73 +102,82 @@ async function listing(dir) {
   return v;
 }
 const shown = (path) => (ap.machine === 'local' ? where(path) : path);
+const machineList = () => [{ alias: 'local', name: 'This computer' }, ...meta.machines];
 
 export function openAddProject(machine) {
   closePalette();
-  ap = Object.assign(ap, { machine: machine || ap.machine || 'local', sel: 0 });
+  ap.machine = machine || ap.machine || 'local'; ap.active = 0;
   if (!machineList().some((m) => m.alias === ap.machine)) ap.machine = 'local';
   showMachine();
-  $('addproj').hidden = false; $('ap-q').value = '~/'; renderAddProject(); $('ap-q').focus();
+  if (!ap.close) ap.close = mount($('addproj'), $('addproj-backdrop'));
+  $('ap-q').value = '~/'; renderAddProject(); $('ap-q').focus();
 }
-export const closeAddProject = () => { $('addproj').hidden = true; };
-const machineList = () => [{ alias: 'local', name: 'This computer' }, ...meta.machines];
-const CHEVRON = '<svg class="sg-icon pick__chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
-function showMachine() { const m = machineList().find((x) => x.alias === ap.machine); $('ap-machine').innerHTML = '<span>' + esc(m ? m.name : ap.machine) + '</span>' + CHEVRON; }
-function pickMachine(alias) { ap.machine = alias; ap.listing = null; showMachine(); $('ap-q').value = '~/'; renderAddProject(); $('ap-q').focus(); }
-function machineMenu() {
-  openMenu($('ap-machine'), [
-    ...machineList().map((m) => ({ label: m.name + (m.status === 'offline' ? ' · offline' : ''), icon: m.alias === ap.machine ? MENU_ICON.read : MENU_ICON.none, run: () => pickMachine(m.alias) })),
-    '-',
-    { label: 'Add a machine…', icon: MENU_ICON.agent, run: () => { closeAddProject(); hooks.addMachine(); } },
-  ]);
+export function closeAddProject() { if (ap.close) { const close = ap.close; ap.close = null; close(); } }
+
+registerSelect('machine', {
+  options: () => machineList().map((m) => ({ value: m.alias, label: m.name + (m.status === 'offline' ? ' · offline' : ''), selected: m.alias === ap.machine })),
+  choose: (alias) => { ap.machine = alias; ap.listing = null; showMachine(); $('ap-q').value = '~/'; renderAddProject(); $('ap-q').focus(); },
+});
+function showMachine() {
+  const m = machineList().find((x) => x.alias === ap.machine);
+  $('ap-machine-slot').innerHTML = selectTrigger('machine', m ? m.name : ap.machine, { id: 'ap-machine', labelledby: 'ap-machine-label' });
+}
+
+function showError(message) {
+  $('ap-error').hidden = !message;
+  $('ap-error').innerHTML = message ? CROSS + '<span>' + esc(message) + '</span>' : '';
+  if (message) $('ap-q').setAttribute('aria-invalid', 'true'); else $('ap-q').removeAttribute('aria-invalid');
+}
+// the root is its own crumb ("/"), so no separator follows it: "/ DATA / AppData", not "/ / DATA / AppData"
+function crumbs(path) {
+  const text = shown(path), root = text.startsWith('/') ? '/' : '', names = text.split('/').filter(Boolean);
+  const steps = (root ? [{ name: '/', path: '/' }] : []).concat(names.map((name, i) => ({ name, path: root + names.slice(0, i + 1).join('/') })));
+  return steps.map((step, i) => (i > (root ? 1 : 0) ? '<span aria-hidden="true">/</span>' : '') + (i === steps.length - 1
+    ? '<span aria-current="location">' + esc(step.name) + '</span>'
+    : '<button type="button" class="sg-link sg-link--subtle" data-jump="' + esc(step.path) + '">' + esc(step.name) + '</button>')).join('');
 }
 
 async function renderAddProject() {
   const [dir, q] = splitPath($('ap-q').value), req = ++ap.req;
   const list = $('ap-list'), add = $('ap-add');
-  // the crumbs say where you are; each one is a way back up
-  // the root is its own crumb ("/"), so no separator follows it: "/ DATA / AppData", not "/ / DATA / AppData"
-  const crumbs = (path) => {
-    const text = shown(path), root = text.startsWith('/') ? '/' : '', names = text.split('/').filter(Boolean);
-    const steps = names.map((name, i) => ({ name, path: root + names.slice(0, i + 1).join('/') }));
-    const crumb = (c) => '<button type="button" class="crumb" data-jump="' + esc(c.path) + '">' + esc(c.name) + '</button>';
-    return (root ? crumb({ name: '/', path: '/' }) : '') + steps.map(crumb).join('<span class="crumb__sep">/</span>');
-  };
   if (!ap.listing || ap.listing.dir !== dir) {
-    list.innerHTML = '<li class="dirlist__state">' + SPIN + '<span>Reading ' + esc(dir) + '…</span></li>';
+    list.setAttribute('aria-busy', 'true');
+    list.innerHTML = [60, 45, 70, 35].map((w) => '<span class="sg-skeleton" style="--sg-skeleton-w:' + w + '%" aria-hidden="true"></span>').join('');
     add.disabled = true;
   }
   const l = await listing(dir);
-  if (req !== ap.req || $('addproj').hidden) return;   // something newer was typed
+  if (req !== ap.req || !ap.close) return;   // something newer was typed, or the dialog closed
+  list.removeAttribute('aria-busy');
   if (l.error) {
+    const missing = /no such folder/i.test(l.error);
     ap.listing = null; ap.items = []; add.disabled = true;
-    $('ap-crumbs').innerHTML = '';
-    list.innerHTML = '<li class="dirlist__state dirlist__state--err"><b>' + esc(/no such folder/i.test(l.error) ? 'No folder at ' + dir : 'Could not read it') + '</b><span>' + esc(/no such folder/i.test(l.error) ? 'Check the path, or go back with Backspace.' : l.error) + '</span></li>';
+    $('ap-crumbs').innerHTML = ''; list.innerHTML = '';
+    showError(missing ? 'No folder at ' + dir + '. Check the path, or go back with Backspace.' : 'Could not read ' + dir + ': ' + l.error);
     return;
   }
+  showError('');
   ap.listing = { dir, path: l.path };
   $('ap-crumbs').innerHTML = crumbs(l.path);
   const known = meta.projects.find((p) => p.machine === ap.machine && p.path === l.path);
-  add.disabled = false; add.innerHTML = (known ? 'Open project' : 'Add project') + ' <kbd>Ctrl ↵</kbd>';
+  add.disabled = false; add.innerHTML = (known ? 'open project' : 'add project') + ' <kbd>Ctrl ↵</kbd>';
   add.title = (known ? 'Open ' : 'Add ') + shown(l.path) + ' and open a terminal there';
-  const fs = l.dirs.map((d) => ({ d, m: fuzzy(q, d) })).filter((x) => x.m).sort((a, b) => (q ? b.m.score - a.m.score : 0));
+  const found = l.dirs.map((d) => ({ d, m: fuzzy(q, d) })).filter((x) => x.m).sort((a, b) => (q ? b.m.score - a.m.score : 0));
   const full = (d) => l.path.replace(/\/$/, '') + '/' + d;
-  ap.items = (l.path !== '/' && !q ? [{ up: true }] : []).concat(fs.map(({ d, m }) => ({ d, m, path: full(d), project: meta.projects.some((p) => p.machine === ap.machine && p.path === full(d)) })));
-  ap.sel = Math.min(ap.sel, Math.max(0, ap.items.length - 1));
-  list.innerHTML = ap.items.length ? ap.items.map((x, i) => '<li class="dir' + (i === ap.sel ? ' is-sel' : '') + '" data-i="' + i + '" role="option" aria-selected="' + (i === ap.sel) + '">' +
-    (x.up ? UP + '<span class="dir__name">..</span><span class="dir__sub">up one folder</span>' : FOLDER + '<span class="dir__name">' + marked(x.d, x.m.at) + '</span>' + (x.project ? '<span class="dir__sub">project</span>' : '')) + '</li>').join('')
-    : '<li class="dirlist__state"><b>' + (q ? 'No folder matches “' + esc(q) + '”' : 'No folders in here') + '</b><span>' + (q ? 'Keep typing, or press Backspace.' : 'Add this folder, or go back up.') + '</span></li>';
-  const s = list.querySelector('.is-sel'); if (s) s.scrollIntoView({ block: 'nearest' });
+  ap.items = (l.path !== '/' && !q ? [{ up: true }] : []).concat(found.map(({ d }) => ({ d, path: full(d), project: meta.projects.some((p) => p.machine === ap.machine && p.path === full(d)) })));
+  list.innerHTML = ap.items.length ? ap.items.map((x, i) => '<div class="sg-listbox__option" role="option" id="ap-' + i + '" data-at="' + i + '"' + (x.up ? ' aria-label="up one folder"' : '') + '>' +
+    (x.up ? UP + '<span>..</span>' : FOLDER + '<span>' + esc(x.d) + '</span>' + (x.project ? '<span class="sg-tag">project</span>' : '')) + '</div>').join('')
+    : '<div class="sg-empty">' + (q ? 'No folder matches “' + esc(q) + '”. Keep typing, or press Backspace.' : 'No folders in here. Add this one, or go back up.') + '</div>';
+  ap.active = activate($('ap-q'), list, Math.min(ap.active, ap.items.length - 1));
 }
 function into(i) {
   const x = ap.items[i]; if (!x) return;
   const target = x.up ? ap.listing.path.replace(/\/[^/]+\/?$/, '') || '/' : x.path;
-  $('ap-q').value = shown(target).replace(/\/?$/, '/'); ap.sel = 0; renderAddProject();
+  $('ap-q').value = shown(target).replace(/\/?$/, '/'); ap.active = 0; renderAddProject();
 }
 async function addHere() {
   if (!ap.listing) return;
   const path = ap.listing.path, add = $('ap-add');
-  add.disabled = true; add.innerHTML = SPIN + ' adding…';
+  add.disabled = true; add.textContent = 'adding…';
   const r = live ? await act('project_add', null, { machine: ap.machine, path }) : { ok: true, value: { id: 'demo', name: path.split('/').pop(), machine: ap.machine, path } };
   if (!r.ok) { hooks.toast(r.error); renderAddProject(); return; }
   closeAddProject();
@@ -166,25 +191,38 @@ export function initFinder(h) {
   hooks = Object.assign(hooks, h);
   $('pal-q').addEventListener('input', renderPalette);
   $('pal-q').addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const ok = pickable(pal.items), k = ok.indexOf(pal.sel); pal.sel = ok[(k + (e.key === 'ArrowDown' ? 1 : -1) + ok.length) % ok.length] ?? -1; drawList($('pal-list'), pal.items, pal.sel); }
-    else if (e.key === 'Enter') { e.preventDefault(); choosePalette(pal.sel); }
-    else if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); movePalette(e.key === 'ArrowDown' ? 1 : -1); }
+    else if (e.key === 'Enter') { e.preventDefault(); choosePalette(pal.active); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePalette(); }
+    else if (e.key === 'Tab') e.preventDefault();
   });
-  $('pal-list').addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) choosePalette(+b.dataset.i); });
-  $('palette').addEventListener('mousedown', (e) => { if (e.target === $('palette')) closePalette(); });
+  // mousedown, so the field keeps focus; hovering moves the active row as the arrows do
+  $('pal-list').addEventListener('mousedown', (e) => { const row = e.target.closest('[data-at]'); if (row) { e.preventDefault(); choosePalette(+row.dataset.at); } });
+  $('pal-list').addEventListener('mousemove', (e) => { const row = e.target.closest('[data-at]'); if (row && +row.dataset.at !== pal.active) movePalette(+row.dataset.at, true); });
+  $('palette-backdrop').addEventListener('mousedown', closePalette);
 
-  $('ap-q').addEventListener('input', () => { ap.sel = 0; renderAddProject(); });
+  $('ap-q').addEventListener('input', () => { ap.active = 0; renderAddProject(); });
   $('ap-q').addEventListener('keydown', (e) => {
     const n = ap.items.length;
-    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) { e.preventDefault(); ap.sel = (ap.sel + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; renderAddProject(); return; }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) { e.preventDefault(); ap.active = activate($('ap-q'), $('ap-list'), ap.active + (e.key === 'ArrowDown' ? 1 : -1)); return; }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); addHere(); return; }
-    if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); into(ap.sel); return; }
-    if (e.key === 'Escape') { e.preventDefault(); closeAddProject(); }
+    if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey && n)) { e.preventDefault(); into(ap.active); }
   });
-  $('ap-list').addEventListener('click', (e) => { const d = e.target.closest('[data-i]'); if (d) into(+d.dataset.i); });
-  $('ap-crumbs').addEventListener('click', (e) => { const c = e.target.closest('[data-jump]'); if (c) { $('ap-q').value = c.dataset.jump.replace(/\/?$/, '/'); ap.sel = 0; renderAddProject(); $('ap-q').focus(); } });
-  $('ap-machine').addEventListener('click', machineMenu);
-  $('ap-form').addEventListener('submit', (e) => { e.preventDefault(); addHere(); });
-  $('addproj').addEventListener('click', (e) => { if (e.target.closest('[data-apclose]')) closeAddProject(); });
-  $('addproj').addEventListener('mousedown', (e) => { if (e.target === $('addproj')) closeAddProject(); });
+  $('ap-list').addEventListener('mousedown', (e) => { const row = e.target.closest('[data-at]'); if (row) { e.preventDefault(); into(+row.dataset.at); $('ap-q').focus(); } });
+  $('ap-crumbs').addEventListener('click', (e) => { const c = e.target.closest('[data-jump]'); if (c) { $('ap-q').value = c.dataset.jump.replace(/\/?$/, '/'); ap.active = 0; renderAddProject(); $('ap-q').focus(); } });
+  $('addproj').addEventListener('submit', (e) => { e.preventDefault(); addHere(); });
+  $('addproj').addEventListener('click', (e) => {
+    if (e.target.closest('[data-apclose]')) closeAddProject();
+    if (e.target.closest('[data-apaddmachine]')) { closeAddProject(); hooks.addMachine(); }
+  });
+  // Escape anywhere in the dialog closes it; an open dropdown inside takes its own Escape first (listbox.js).
+  // Tab stays inside the dialog, as a modal's focus must.
+  $('addproj').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeAddProject(); return; }
+    if (e.key !== 'Tab' || e.defaultPrevented) return;
+    const stops = [...$('addproj').querySelectorAll('button:not(:disabled), input')], at = stops.indexOf(document.activeElement);
+    const next = e.shiftKey ? (at <= 0 ? stops.length - 1 : -1) : (at === stops.length - 1 ? 0 : -1);
+    if (next >= 0) { e.preventDefault(); stops[next].focus(); }
+  });
+  $('addproj-backdrop').addEventListener('mousedown', closeAddProject);
 }
