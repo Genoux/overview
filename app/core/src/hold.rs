@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const INPUT: u8 = 0;
 pub const RESIZE: u8 = 1;
@@ -37,50 +38,92 @@ pub fn hook_file(dir: &Path) -> PathBuf {
     dir.join("hook")
 }
 
+/// The state the agent's terminal title last showed, `run` or `done`: the one signal agents without hooks give.
+pub fn title_file(dir: &Path) -> PathBuf {
+    dir.join("title")
+}
+
+/// Touched while the agent's terminal writes (at most every `OUTPUT_TOUCH`): a working agent keeps redrawing its
+/// spinner or timer, one stopped on an approval prompt is still.
+pub fn output_file(dir: &Path) -> PathBuf {
+    dir.join("output")
+}
+const OUTPUT_TOUCH: Duration = Duration::from_secs(2);
+
 /// What a hook prints to the agent's terminal (`OVERVIEW_TTY`): `ESC ] 7777 ; overview ; <event> BEL`. Terminals
 /// ignore an OSC they do not know, so it never shows.
-const HOOK: &[u8] = b"\x1b]7777;overview;";
+const HOOK_CODE: &str = "7777";
+const HOOK_PREFIX: &str = "overview;";
 pub const HOOK_EVENTS: [&str; 3] = ["run", "wait", "done"];
-/// How far after the marker an event's BEL may come; longer than any event, so a stray marker is not waited on.
-const EVENT_MAX: usize = 16;
+/// How far an OSC may run before its end; far longer than a title or an event, so a stray `ESC ]` is not waited on.
+const OSC_MAX: usize = 1024;
 
-/// The last known hook event in `chunk`. `carry` keeps an event cut off at the end of one read for the next.
-fn hook_event(carry: &mut Vec<u8>, chunk: &[u8]) -> Option<&'static str> {
+/// The complete operating system commands in `chunk` (`ESC ] <code> ; <text>`, ended by BEL or `ESC \`), as code
+/// and text. `carry` keeps one cut off at the end of a read for the next.
+fn oscs(carry: &mut Vec<u8>, chunk: &[u8]) -> Vec<(String, String)> {
     let mut data = std::mem::take(carry);
     data.extend_from_slice(chunk);
-    let mut last = None;
+    let mut found = Vec::new();
     let mut from = 0;
-    while let Some(at) = data[from..].windows(HOOK.len()).position(|w| w == HOOK) {
-        let start = from + at + HOOK.len();
+    while let Some(at) = data[from..].windows(2).position(|w| w == b"\x1b]") {
+        let start = from + at + 2;
         match data[start..]
             .iter()
-            .take(EVENT_MAX)
-            .position(|&b| b == 0x07)
+            .take(OSC_MAX)
+            .position(|&b| b == 0x07 || b == 0x1b)
         {
             Some(len) => {
-                let event = &data[start..start + len];
-                last = HOOK_EVENTS
-                    .into_iter()
-                    .find(|e| e.as_bytes() == event)
-                    .or(last);
+                let body = String::from_utf8_lossy(&data[start..start + len]);
+                if let Some((code, text)) = body.split_once(';') {
+                    found.push((code.to_string(), text.to_string()));
+                }
                 from = start + len + 1;
             }
-            // the read ended inside an event: finish it with the next read
-            None if data.len() - start < EVENT_MAX => {
+            None if data.len() - start < OSC_MAX => {
                 *carry = data[from + at..].to_vec();
-                return last;
+                return found;
             }
-            // not one of ours: skip it and keep looking
             None => from = start,
         }
     }
-    let tail = data.len().saturating_sub(HOOK.len() - 1).max(from);
-    if let Some(esc) = data[tail..].iter().rposition(|&b| b == 0x1b) {
-        if HOOK.starts_with(&data[tail + esc..]) {
-            *carry = data[tail + esc..].to_vec();
-        }
+    if data.len() > from && data.last() == Some(&0x1b) {
+        *carry = vec![0x1b];
     }
-    last
+    found
+}
+
+fn hook_event((code, text): &(String, String)) -> Option<&'static str> {
+    let event = text
+        .strip_prefix(HOOK_PREFIX)
+        .filter(|_| code == HOOK_CODE)?;
+    HOOK_EVENTS.into_iter().find(|e| *e == event)
+}
+
+/// What a terminal title says about the agent, by its first character. Measured 2026-11-22: Claude Code 2.1.330
+/// puts ◐ or ◑ before its task while it works and ✳ once it is ready; Gemini CLI 0.70 shows `✦ Working…` and
+/// `◇ Ready`. opencode 1.18 keeps a fixed title, Codex was not measured.
+const TITLE_GLYPHS: [(char, &str); 5] = [
+    ('◐', "run"),
+    ('◑', "run"),
+    ('✦', "run"),
+    ('✳', "done"),
+    ('◇', "done"),
+];
+
+/// The title state to record after `last`, if it changed. An agent shows its ready title from the start, so `done`
+/// counts only after the title has shown work.
+fn title_change(
+    (code, text): &(String, String),
+    last: Option<&'static str>,
+) -> Option<&'static str> {
+    if code != "0" && code != "2" {
+        return None;
+    }
+    let first = text.trim_start().chars().next()?;
+    let (_, state) = TITLE_GLYPHS
+        .into_iter()
+        .find(|(glyph, _)| *glyph == first)?;
+    (Some(state) != last && (state == "run" || last.is_some())).then_some(state)
 }
 
 /// A copy of a session's screen kept from the output a client receives: what the agent shows, as text. Some agents
@@ -178,6 +221,8 @@ pub fn run(dir: &Path, cwd: &Path, argv: &[String]) -> std::io::Result<()> {
         cmd.env("OVERVIEW_TTY", tty);
     }
     let _ = std::fs::remove_file(hook_file(dir));
+    let _ = std::fs::remove_file(title_file(dir));
+    let _ = std::fs::remove_file(output_file(dir));
     let mut child = pair.slave.spawn_command(cmd).map_err(io)?;
     drop(pair.slave);
     let killer: Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>> =
@@ -211,12 +256,25 @@ pub fn run(dir: &Path, cwd: &Path, argv: &[String]) -> std::io::Result<()> {
 
     let mut buf = [0u8; 16 * 1024];
     let mut carry = Vec::new();
+    let mut title = None;
+    let mut touched: Option<Instant> = None;
     while let Ok(n) = output.read(&mut buf) {
         if n == 0 {
             break;
         }
-        if let Some(event) = hook_event(&mut carry, &buf[..n]) {
+        if touched.is_none_or(|t| t.elapsed() >= OUTPUT_TOUCH) {
+            touched = Some(Instant::now());
+            let _ = std::fs::write(output_file(dir), b"");
+        }
+        let found = oscs(&mut carry, &buf[..n]);
+        if let Some(event) = found.iter().filter_map(hook_event).next_back() {
             let _ = std::fs::write(hook_file(dir), event);
+        }
+        for osc in &found {
+            if let Some(state) = title_change(osc, title) {
+                title = Some(state);
+                let _ = std::fs::write(title_file(dir), state);
+            }
         }
         let mut s = screen.lock().unwrap();
         s.parser.process(&buf[..n]);
@@ -394,29 +452,82 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn last_event(carry: &mut Vec<u8>, chunk: &[u8]) -> Option<&'static str> {
+        oscs(carry, chunk).iter().filter_map(hook_event).next_back()
+    }
+
     #[test]
     fn a_hook_event_split_across_reads_is_still_seen() {
         let mut carry = Vec::new();
-        assert_eq!(hook_event(&mut carry, b"text\x1b]7777;over"), None);
-        assert_eq!(hook_event(&mut carry, b"view;done\x07more"), Some("done"));
+        assert_eq!(last_event(&mut carry, b"text\x1b]7777;over"), None);
+        assert_eq!(last_event(&mut carry, b"view;done\x07more"), Some("done"));
         assert!(carry.is_empty());
-        // only the events Overview knows count, the last one in a read wins
-        assert_eq!(hook_event(&mut carry, b"\x1b]7777;overview;nope\x07"), None);
-        // a marker without its end does not hide a real event after it
+        assert_eq!(last_event(&mut carry, b"text\x1b"), None);
         assert_eq!(
-            hook_event(
-                &mut carry,
-                b"\x1b]7777;overview;xxxxxxxxxxxxxxxxxxxxxxxx\x1b]7777;overview;done\x07"
-            ),
+            last_event(&mut carry, b"]7777;overview;run\x07"),
+            Some("run")
+        );
+        // only the events Overview knows count, the last one in a read wins
+        assert_eq!(last_event(&mut carry, b"\x1b]7777;overview;nope\x07"), None);
+        assert_eq!(last_event(&mut carry, b"\x1b]0;overview;done\x07"), None);
+        let stray = format!("\x1b]7777;{}", "x".repeat(OSC_MAX));
+        assert_eq!(last_event(&mut carry, stray.as_bytes()), None);
+        assert_eq!(
+            last_event(&mut carry, b"\x1b]7777;overview;done\x07"),
             Some("done")
         );
         assert_eq!(
-            hook_event(
+            last_event(
                 &mut carry,
-                b"\x1b]7777;overview;run\x07\x1b]7777;overview;wait\x07"
+                b"\x1b]7777;overview;run\x07\x1b]7777;overview;wait\x1b\\"
             ),
             Some("wait")
         );
+    }
+
+    #[test]
+    fn a_title_reports_work_and_then_readiness() {
+        let title = |text: &str| ("0".to_string(), text.to_string());
+        // the ready title an agent starts with says nothing yet
+        assert_eq!(title_change(&title("✳ Claude Code"), None), None);
+        assert_eq!(title_change(&title("◐ Fix the build"), None), Some("run"));
+        // the spinner turning is no change
+        assert_eq!(title_change(&title("◑ Fix the build"), Some("run")), None);
+        assert_eq!(
+            title_change(&title("✳ Fix the build"), Some("run")),
+            Some("done")
+        );
+        assert_eq!(
+            title_change(&title("✦  Working… (app)"), Some("done")),
+            Some("run")
+        );
+        assert_eq!(
+            title_change(&title("◇  Ready (app)"), Some("run")),
+            Some("done")
+        );
+        assert_eq!(title_change(&title("OpenCode"), Some("run")), None);
+        let icon_only = ("1".to_string(), "◐ Fix".to_string());
+        assert_eq!(title_change(&icon_only, None), None);
+    }
+
+    #[test]
+    fn an_agent_title_reports_its_state() {
+        let dir = std::env::temp_dir().join(format!("overview-title-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"printf '\033]0;✳ agent\007\033]2;◐ task\007'; read line; printf '\033]0;✳ task\007'; read line"#;
+        let argv = ["sh", "-c", script].map(String::from);
+        let d = dir.clone();
+        let holder = std::thread::spawn(move || run(&d, Path::new("/"), &argv));
+        let title_is =
+            |state: &str| std::fs::read_to_string(title_file(&dir)).is_ok_and(|t| t == state);
+        assert!(wait_for(|| title_is("run")));
+
+        let mut c = UnixStream::connect(socket(&dir)).unwrap();
+        c.write_all(&frame(INPUT, b"\n")).unwrap();
+        assert!(wait_for(|| title_is("done")));
+        c.write_all(&frame(INPUT, b"\n")).unwrap();
+        holder.join().unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
