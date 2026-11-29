@@ -27,14 +27,20 @@ A small session manager for coding agents: Overview starts Claude Code and Codex
 | `docs/view.html` | Markdown reader used by the hub (`?f=<path>`) |
 | `PRODUCT.md`, `DESIGN.md` | Product facts; how Overview applies Signal |
 | `.impeccable/` | Design brief, review captures, detector config |
-| `scripts/sync-signal.sh` | Rebuilds Signal and copies its CSS into `app/web/vendor/signal/` and `prototype/vendor/signal/` |
+| `scripts/sync-signal.sh` | Rebuilds Signal and copies its CSS (core, components, the Overview and terminal extensions) into `app/web/vendor/signal/` and `prototype/vendor/signal/`; `SIGNAL=<path>` copies from another checkout, such as a Signal worktree not merged yet |
 
 ## Design system
 
 Overview's look comes from **Signal** (`../signal`, package `@barrymind/signal`), which is shared with the owner's other apps:
-- Change a colour, size or component in Signal (`tokens/*.json`, `css/components.css`), never in Overview, then run `./scripts/sync-signal.sh`. The app's markup uses Signal's `.sg-*` classes; `app/web/app.css` holds only Overview's own layout (side list, brief, session pane) and reads `--sg-*` tokens directly.
-- Map-only values go in Signal's Overview extension, `../signal/tokens/extensions/overview.tokens.json`.
+- Change a colour, size or component in Signal (`tokens/*.json`, `css/components.css`), never in Overview, then run `./scripts/sync-signal.sh`. The app's markup uses Signal's `.sg-*` classes; `app/web/app.css` holds only Overview's own layout (grid areas, placement, gaps) and reads `--sg-*` tokens directly: no raw px, colours, durations or curves, no fallbacks in `var()`, and no rule that restyles a `.sg-*` class.
+- Every piece of UI is a Signal component: the finder is `.sg-palette`, Add project a `.sg-dialog` with `.sg-form`/`.sg-field`, every dropdown a `.sg-listbox` behind a `.sg-select > button[role=combobox]` (WebKitGTK draws a native `<select>` list itself), the sidebar and Settings' sections `.sg-nav`, a project's tabs `.sg-tabstrip`, the tasks panel `.sg-popover--panel`, tasks Signal's TaskRow, menus `.sg-menu`, empty states `.sg-empty`, every status glyph `.sg-icon.sg-tone-*` (`agents.js` `stateIcon`, the one place they are drawn), and the terminal's colours `--sg-terminal-*`.
+- Signal ships no JavaScript. `js/listbox.js` gives the listbox and the palette their WAI-ARIA keyboard behaviour (focus stays on the field or button, `aria-activedescendant` names the active option); `menu.js` does the same for menus.
+- Map-only values and Overview's own layout widths go in Signal's Overview extension, `../signal/tokens/extensions/overview.tokens.json` (`--sg-overview-layout-*`).
 - The design rules: colour only for status and for "you", monochrome graphite everywhere else, mono for machine text and sans for prose, hairlines and small radii.
+
+## Decisions
+
+- 2026-11-29: Overview runs entirely on Signal 1.0. Its app-local finder, dialog, menu, sidebar, tabs, panel, task cards and spinner moved to Signal components, and what Signal lacked went to Signal first (NavList, TabStrip, the Popover panel, a menu row's keycap, Overview layout tokens), because two copies of a look drift apart and Signal is shared with the owner's other apps. Where an app look had a Signal equivalent, Overview took Signal's: lowercase menu verbs, priority as a plain word (yellow is only for what waits on the owner), the run glyph for anything in progress.
 
 ## Sync between machines
 
