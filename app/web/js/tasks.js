@@ -1,16 +1,14 @@
 // One way to show and change tasks, used by the project's panel and by the Overview's task list. Tasks are the
 // owner's own notes: added, closed, reopened, reprioritized and deleted by hand. Older ones the model added say so.
 import { live, meta, act, refreshNow } from './source.js';
-import { agentName } from './agents.js';
+import { agentName, stateIcon } from './agents.js';
 
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const ago = (ms) => { const m = Math.max(0, Math.round((Date.now() - ms) / 60000)); return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; };
 export const PRIORITIES = ['low', 'normal', 'high', 'critical'];
 const RANK = { critical: 0, high: 1, normal: 2, low: 3 };
-const FLAG = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 10.5V1.8M3 2h6l-1.6 2.4L9 6.8H3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/></svg>';
-const CHECK = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6.4 4.8 9 9.8 3" fill="none" stroke="var(--sg-surface-sunken)" stroke-width="2"/></svg>';
+const CHECK = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6.4 4.8 9 9.8 3" fill="none" stroke="var(--sg-text-on-accent)" stroke-width="1.8"/></svg>';
 const RM = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 3.5l5 5M8.5 3.5l-5 5" stroke="currentColor" stroke-width="1.3"/></svg>';
-const UNDO = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5h4.5a2.5 2.5 0 0 1 0 5H5M3 4.5 5 2.5M3 4.5l2 2" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 export const openTasks = (pid) => meta.tasks.filter((t) => !t.done_at && (pid === undefined || t.project === pid)).sort((a, b) => RANK[a.priority] - RANK[b.priority] || b.at - a.at);
 export const doneTasks = (pid) => meta.tasks.filter((t) => t.done_at && (pid === undefined || t.project === pid)).sort((a, b) => b.done_at - a.done_at);
@@ -24,24 +22,23 @@ export function sendTarget(t) {
 }
 const SEND = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h7.5M6.5 3 9.5 6l-3 3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-/** One task as a card: checkbox and title on the first line (the title wraps under itself), then a line with where it
- * came from, its priority and age, and its actions: send it to a running agent, remove it; once done, reopen or remove. */
+/** One task as Signal's TaskRow: its checkbox, its title, its age, then a line with where it came from, its priority
+ * and the agent it was sent to; send it to a running agent from its actions. Once done, the age gives way to remove on
+ * hover; an open task's remove lives in its right-click menu, so send sits alone at its edge. */
 export function taskRow(t) {
   const done = !!t.done_at, sent = !done && t.sent_to && meta.sessions.find((x) => x.id === t.sent_to);
   const target = !done && !sent ? sendTarget(t) : null;
-  const from = t.by_ai ? '<span class="tk__ai" title="Added by the model from ' + esc(sessionName(t.session)) + '"><b aria-hidden="true">✦</b>suggested</span>' : '';
-  const when = done ? 'done · ' + ago(t.done_at) : ago(t.at);
-  const prio = done ? '' : '<button class="tk__prio" type="button" data-tprio="' + t.id + '" title="Priority: ' + t.priority + ' (click to change)" aria-label="Priority ' + t.priority + ', change">' + FLAG + (t.priority === 'normal' ? '' : '<span>' + t.priority + '</span>') + '</button>';
-  const status = sent ? '<button class="tk__sent" type="button" data-topen="' + sent.id + '" title="Open ' + esc(agentName(sent.agent)) + '">' + (sent.live && sent.state === 'run' ? '<span class="spinner" aria-hidden="true"></span>' : '') + 'with ' + esc(agentName(sent.agent)) + ' · ' + ago(t.sent_at) + '</button>' : '';
-  const send = target ? '<button class="sg-btn tk__send" type="button" data-tsend="' + t.id + '" data-tto="' + target.id + '" title="Send to ' + esc(agentName(target.agent)) + ': it types the task in" aria-label="Send to ' + esc(agentName(target.agent)) + '">' + SEND + 'send</button>' : '';
-  // an open task's remove lives in its right-click menu, so the card's one action, send, sits alone at its edge
-  const acts = done ? '<button class="sg-icon-btn" type="button" data-tundo="' + t.id + '" title="Reopen" aria-label="Reopen: ' + esc(t.title) + '">' + UNDO + '</button>' +
-    '<button class="sg-icon-btn" type="button" data-tdel="' + t.id + '" title="Remove" aria-label="Remove: ' + esc(t.title) + '">' + RM + '</button>' : '';
-  return '<div class="tk' + (done ? ' is-done' : '') + (sent ? ' is-sent' : '') + ' tk--' + t.priority + '" data-task="' + t.id + '">' +
-    '<button class="sg-checkbox tk__check" type="button" data-tcheck="' + t.id + '" aria-pressed="' + done + '" aria-label="' + (done ? 'Reopen: ' : 'Done: ') + esc(t.title) + '">' + CHECK + '</button>' +
-    '<div class="tk__body"><p class="tk__title">' + esc(t.title) + '</p>' +
-    '<div class="tk__meta">' + from + prio + status + (sent ? '' : '<span class="tk__age">' + when + '</span>') + '</div></div>' +
-    '<div class="tk__acts">' + send + acts + '</div></div>';
+  const from = t.by_ai ? '<span title="Added by the model from ' + esc(sessionName(t.session)) + '">✦ suggested</span>' : '';
+  const prio = done ? '' : '<button class="sg-link sg-link--subtle" type="button" data-tprio="' + t.id + '" title="Click to change" aria-label="Priority ' + t.priority + ', change">' + t.priority + '</button>';
+  const status = sent ? '<button class="sg-link sg-link--subtle" type="button" data-topen="' + sent.id + '" title="Open ' + esc(agentName(sent.agent)) + '">' + (sent.live && sent.state === 'run' ? stateIcon('run', { label: false }) : '') + 'with ' + esc(agentName(sent.agent)) + ' · ' + ago(t.sent_at) + '</button>' : '';
+  const meta = [from, prio, status].filter(Boolean).join('<span aria-hidden="true">·</span>');
+  const send = target ? '<div class="sg-row__actions"><button class="sg-btn" type="button" data-tsend="' + t.id + '" data-tto="' + target.id + '" title="Send to ' + esc(agentName(target.agent)) + ': it types the task in" aria-label="Send to ' + esc(agentName(target.agent)) + '">' + SEND + 'send</button></div>' : '';
+  const remove = done ? '<button class="sg-icon-btn sg-row__reveal" type="button" data-tdel="' + t.id + '" title="Remove" aria-label="Remove: ' + esc(t.title) + '">' + RM + '</button>' : '';
+  return '<div class="sg-row sg-row--task' + (done ? ' is-done' : '') + '" data-task="' + t.id + '">' +
+    '<button class="sg-checkbox" type="button" role="checkbox" data-tcheck="' + t.id + '" aria-checked="' + done + '" aria-label="' + (done ? 'Reopen: ' : 'Done: ') + esc(t.title) + '">' + CHECK + '</button>' +
+    '<span class="sg-row__title">' + esc(t.title) + '</span>' +
+    '<span class="sg-row__age"><span class="sg-row__age-value">' + (done ? 'done · ' + ago(t.done_at) : ago(t.at)) + '</span>' + remove + '</span>' +
+    (meta ? '<span class="sg-row__meta">' + meta + '</span>' : '') + send + '</div>';
 }
 
 /** The add field: Enter adds; "!" at the start makes it high, "!!" critical. */
@@ -59,13 +56,12 @@ export async function taskClick(e, toast, open) {
     await refreshNow(); open(snd.dataset.tto);
     return true;
   }
-  const c = e.target.closest('[data-tcheck]'), u = e.target.closest('[data-tundo]'), d = e.target.closest('[data-tdel]'), p = e.target.closest('[data-tprio]');
-  if (!c && !u && !d && !p) return false;
-  const id = (c || u || d || p).dataset.tcheck || (c || u || d || p).dataset.tundo || (c || u || d || p).dataset.tdel || (c || u || d || p).dataset.tprio;
+  const c = e.target.closest('[data-tcheck]'), d = e.target.closest('[data-tdel]'), p = e.target.closest('[data-tprio]'), hit = c || d || p;
+  if (!hit) return false;
+  const id = hit.dataset.tcheck || hit.dataset.tdel || hit.dataset.tprio;
   const t = meta.tasks.find((x) => x.id === id); if (!t) return true;
   let r;
   if (c) r = await act('task_done', null, { id, done: !t.done_at });
-  if (u) r = await act('task_done', null, { id, done: false });
   if (d) r = await act('task_remove', null, { id });
   if (p) r = await act('task_priority', null, { id, priority: PRIORITIES[(PRIORITIES.indexOf(t.priority) + 1) % PRIORITIES.length] });
   if (!r.ok) toast(r.error); else if (c && !t.done_at) toast('Done: ' + t.title);

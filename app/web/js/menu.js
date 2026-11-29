@@ -1,6 +1,6 @@
 // One menu of actions for the whole app, opened by a right-click or a ⋯ button. An item is
-// { label, icon, run, danger, disabled, confirm }; '-' splits groups; a falsy item is left out. An item with `confirm`
-// asks for a second click, showing that text, before it runs.
+// { label, icon, run, danger, disabled, confirm, key }; '-' splits groups; a falsy item is left out. An item with `confirm`
+// asks for a second click, showing that text, before it runs; one with `key` also runs on that key while the menu is open.
 const svg = (body) => '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
 export const MENU_ICON = {
   terminal: svg('<path d="M2 3.5 4.5 6 2 8.5M6 8.5h4"/>'),
@@ -30,7 +30,7 @@ let shown = [];
 export function openMenu(at, items) {
   shown = items.filter(Boolean).filter((it, i, all) => it !== '-' || (i > 0 && i < all.length - 1 && all[i - 1] !== '-'));
   el.innerHTML = shown.map((it, i) => it === '-' ? '<div class="sg-popover__rule" role="separator"></div>'
-    : '<button type="button" role="menuitem" class="sg-menu__item' + (it.danger ? ' sg-menu__item--danger' : '') + '" data-i="' + i + '"' + (it.disabled ? ' disabled' : '') + '>' + (it.icon || '') + '<span>' + esc(it.label) + '</span></button>').join('');
+    : '<button type="button" role="menuitem" class="sg-menu__item' + (it.danger ? ' sg-menu__item--danger' : '') + '" data-i="' + i + '"' + (it.disabled ? ' disabled' : '') + (it.key ? ' aria-keyshortcuts="' + esc(it.key) + '"' : '') + '>' + (it.icon || '') + '<span>' + esc(it.label) + '</span>' + (it.key ? '<kbd>' + esc(it.key) + '</kbd>' : '') + '</button>').join('');
   const box = at instanceof Element ? at.getBoundingClientRect() : { left: at.x, bottom: at.y };
   el.hidden = false;
   const { width, height } = el.getBoundingClientRect();
@@ -40,6 +40,8 @@ export function openMenu(at, items) {
   (first || el).focus({ preventScroll: true });
 }
 export const closeMenu = () => { el.hidden = true; shown = []; };
+/** Whether the menu is open on these items, so a caller that waited can redraw it without reopening a closed one. */
+export const menuShows = (items) => !el.hidden && shown.length === items.length && shown.every((it, i) => it.label === items[i].label);
 /** Opens the menu where a right-click happened; the browser's own menu stays shut. */
 export function menuAt(e, items) { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, items); }
 
@@ -50,6 +52,8 @@ el.addEventListener('click', (e) => {
 });
 el.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); closeMenu(); return; }
+  const keyed = shown.findIndex((it) => it && it !== '-' && it.key === e.key && !it.disabled);
+  if (keyed >= 0) { e.preventDefault(); const it = shown[keyed]; closeMenu(); it.run(); return; }
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
   e.preventDefault();
   const all = [...el.querySelectorAll('button:not(:disabled)')], i = all.indexOf(document.activeElement);

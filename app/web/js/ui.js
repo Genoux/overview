@@ -8,7 +8,7 @@ import { body, simulate, settle, onStateChange, activity, resetLife } from './li
 import { live, loadReal, watch, act, where, meta, refreshNow, onSnapshot, plotOf, projectByPlot } from './source.js';
 import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, start as startSession } from './workspace.js';
 import { initFinder, openPalette, openAddProject } from './finder.js';
-import { agentIcon } from './agents.js';
+import { agentIcon, stateIcon } from './agents.js';
 import { taskRow, addField, taskClick, taskSubmit, openTasks, doneTasks, autoAnalyze, setAutoAnalyze } from './tasks.js';
 import { cv, stage, resize, fit, frameTo, stepZoom, glide, toW, draw, edgeMarkers, placeTip, minimap, mmJump, hitAgent, hitArea, DIAM } from './render.js';
 
@@ -184,17 +184,9 @@ function listPop(anchor, state, title) {
 }
 
 /* ---------------- rail ---------------- */
-export function icon(st, still) {
-  if (st === 'wait') return DIAM;
-  if (st === 'done') return '<svg class="sg-icon sg-tone-done" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6.4 4.8 9 9.8 3" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
-  if (st === 'err') return '<svg class="sg-icon sg-tone-err" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" stroke-width="1.5"/></svg>';
-  if (st === 'idle') return '<svg class="sg-icon sg-tone-idle" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="3.6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
-  // running: a braille spinner. The phase comes from the page clock, so a re-rendered row carries on instead of restarting
-  const ph = -((performance.now() / 1000) % 1.2).toFixed(3);
-  return '<svg class="sg-icon' + (still ? '' : ' sg-tone-run') + '" viewBox="0 0 12 12" aria-hidden="true" style="--sg-run-phase:' + ph + 's"><g fill="' + (still ? 'var(--sg-status-run-fg)' : 'currentColor') + '"><circle cx="4" cy="2.5" r="1"/><circle cx="8" cy="2.5" r="1"/><circle cx="4" cy="6" r="1"/><circle cx="8" cy="6" r="1"/><circle cx="4" cy="9.5" r="1"/><circle cx="8" cy="9.5" r="1"/></g></svg>';
-}
+/** The status glyph beside a word that already names the state. */
+export const icon = (st, still) => stateIcon(st, { label: false, still });
 const TRACKED = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6.4 4.8 9 9.8 3" fill="none" stroke="var(--sg-text-secondary)" stroke-width="1.5"/></svg>';
-const CHECK = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6.4 4.8 9 9.8 3" fill="none" stroke="var(--sg-surface-sunken)" stroke-width="2"/></svg>';
 const SECTION_TONE = { wait: ' sg-section-head--wait', err: ' sg-section-head--err', done: ' sg-section-head--done' };
 const GROUPS = [['wait', 'needs you'], ['err', 'failed'], ['run', 'running'], ['done', 'done'], ['idle', 'asleep']];
 let filter = null, tab = 'brief';
@@ -254,7 +246,6 @@ function taskFrom(s) {
   const p = meta.projects.find((x) => x.id === s.project) || projectByPlot(s.plot);
   i.value = (p ? '#' + p.name + ' ' : '') + ((s.sum && (s.sum.needs || s.sum.next)) || s.title || ''); i.focus();
 }
-function autoTasks() {}
 let showDoneTasks = false;
 function renderTasks() {
   const open = openTasks(), done = doneTasks();
@@ -264,9 +255,10 @@ function renderTasks() {
   let h = '<div class="tasks-head"><h2>' + (open.length ? plural(open.length, 'task', 'tasks') + ' to do' : 'Nothing to do') + '</h2><p class="by">Your own notes for later. What your agents did is in each project’s journey.</p>' + addField('', 'Add a task · #project · ! high · !! critical') + '</div>';
   for (const g of groups) {
     const mine = open.filter((t) => (t.project || '') === g), p = meta.projects.find((x) => x.id === g);
-    h += '<section class="tk-group"><header class="tk-group__head"' + (p ? ' data-tproject="' + p.id + '" title="Open ' + esc(p.name) + '"' : '') + '><b>' + esc(g ? name(g) : 'no project') + '</b>' + (p && p.machine !== 'local' ? '<span>' + esc(p.machine) + '</span>' : '') + '<i>' + mine.length + '</i></header><div class="tk-list">' + mine.map(taskRow).join('') + '</div></section>';
+    const label = esc(g ? name(g) : 'no project') + (p && p.machine !== 'local' ? ' · ' + esc(p.machine) : '');
+    h += '<section class="tk-group"><h3 class="sg-section-head">' + (p ? '<button class="sg-link" type="button" data-tproject="' + p.id + '" title="Open ' + esc(p.name) + '">' + label + '</button>' : '<span>' + label + '</span>') + '<span class="sg-section-head__count">' + mine.length + '</span></h3><div class="tk-list">' + mine.map(taskRow).join('') + '</div></section>';
   }
-  if (done.length) h += '<section class="tk-group tk-group--done"><button type="button" class="pp__toggle" data-showdone="1">' + (showDoneTasks ? '▾' : '▸') + ' done <span>' + done.length + '</span></button>' + (showDoneTasks ? '<div class="tk-list">' + done.slice(0, 30).map(taskRow).join('') + '</div>' : '') + '</section>';
+  if (done.length) h += '<section class="tk-group"><button type="button" class="sg-link sg-link--subtle" data-showdone="1" aria-expanded="' + showDoneTasks + '">' + (showDoneTasks ? 'hide' : 'show') + ' done · ' + done.length + '</button>' + (showDoneTasks ? '<div class="tk-list">' + done.slice(0, 30).map(taskRow).join('') + '</div>' : '') + '</section>';
   const typed = pTasks.querySelector('.tk-add input'), keep = typed && document.activeElement === typed ? typed.value : null;
   pTasks.innerHTML = h;
   if (keep !== null) { const i = pTasks.querySelector('.tk-add input'); i.value = keep; i.focus(); }
@@ -342,7 +334,7 @@ function renderToday() {
   let h = '<div class="head"><h2>' + (need.length === 1 ? '1 thing needs you' : need.length ? need.length + ' things need you' : 'Nothing needs you') + '</h2><p class="by">' + (live ? '' : 'since yesterday 18:40 · ') + done.length + ' finished · ' + openN + ' running · ' + HOSTS.length + (HOSTS.length > 1 ? ' machines' : ' machine') + llmLine() + '</p></div>';
   const jumps = [['need', 'needs you', need.length, ' sg-stat--wait'], ['run', 'running', run.length], ['done', 'finished', done.length], ['stale', 'stale', stale.length]];
   h += '<nav class="jump" aria-label="Jump to a group"><div class="sg-stats">' + jumps.map((j) => '<button type="button" data-jump="' + j[0] + '" class="sg-stat' + (j[2] ? j[3] || '' : ' is-zero') + '"><b class="sg-stat__value">' + j[2] + '</b><span class="sg-stat__label">' + j[1] + '</span></button>').join('') + '</div></nav>';
-  if (live && !S.length) { const last = meta.projects[meta.projects.length - 1]; pBrief.innerHTML = '<div class="quiet quiet--panel"><h3>No agent yet</h3><p>' + (last ? 'Open a project and press + to start Claude Code, Codex or another agent. Overview keeps it running, tells you here when it needs you, and summarizes what it did.' : 'Add a project (a folder on this computer or one of your machines), then start Claude Code, Codex or another agent in it.') + '</p><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-wizard="' + (last ? esc(last.id) : '') + '">' + (last ? 'open ' + esc(last.name) : 'add project') + '</button></div><p class="quiet__next">search anything with <kbd>Ctrl K</kbd></p></div>'; return; }
+  if (live && !S.length) { const last = meta.projects[meta.projects.length - 1]; pBrief.innerHTML = '<div class="sg-empty"><div>No agent yet. ' + (last ? 'Open a project and press + to start Claude Code, Codex or another agent. Overview keeps it running, tells you here when it needs you, and summarizes what it did.' : 'Add a project (a folder on this computer or one of your machines), then start Claude Code, Codex or another agent in it.') + '</p><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-wizard="' + (last ? esc(last.id) : '') + '">' + (last ? 'open ' + esc(last.name) : 'add project') + '</button></div><p class="quiet__next">search anything with <kbd>Ctrl K</kbd></div></div>'; return; }
   h += group('need', 'sg-group--wait', icon('wait'), 'needs you', need.length, '', need.length ? need.map((s) => srow(s, s.sum ? s.sum.needs : s.title, s.sum && s.sum.next, 'then')).join('') : '<div class="sg-row"><span></span><span class="sg-row__summary">Nothing is waiting on you.</span></div>');
   if (run.length) h += group('run', '', icon('run'), 'running', run.length, '', run.map((s) => srow(s, s.title, s.sum && s.sum.done)).join(''));
   if (done.length) h += group('done', '', icon('done'), 'finished', done.length, '<button class="sg-group__action" type="button" data-closeall="done">close all</button>', done.map((s) => srow(s, s.title, s.sum && s.sum.next, 'next')).join(''));
@@ -366,7 +358,7 @@ function renderProjects() {
   const projs = PROJECTS.map((p) => ({ p, ss: S.filter((s) => s.plot === p.id).sort((a, b) => rank(a) - rank(b)) })).filter((x) => live || x.ss.length);
   const blockedN = projs.filter((x) => x.ss.length && rank(x.ss[0]) < 2).length;
   let h = '<div class="head"><h2>' + plural(projs.length, 'project', 'projects') + '</h2><p class="by">' + (blockedN ? blockedN + ' waiting on you · ' : '') + plural(S.length, 'agent', 'agents') + ' on ' + plural(HOSTS.length, 'machine', 'machines') + '</p></div>';
-  if (!projs.length) h += '<div class="quiet quiet--panel"><h3>No projects yet</h3><p>A project is a folder, on this computer or on one of your machines. Open one and start a terminal or an agent in it.</p><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-wizard="folder">open a folder</button></div></div>';
+  if (!projs.length) h += '<div class="sg-empty"><div>No projects yet. A project is a folder, on this computer or on one of your machines.</div><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-wizard="folder">open a folder</button></div></div>';
   for (const host of HOSTS) {
     const lead = (x) => (x.ss[0] ? rank(x.ss[0]) : 9);
     const mine = projs.filter((x) => x.p.host === host.id).sort((a, b) => lead(a) - lead(b));
@@ -513,7 +505,7 @@ document.getElementById('status').addEventListener('click', (e) => {
 });
 // one panel that fails must not leave the rest of the window blank
 function safely(...parts) { for (const f of parts) { try { f(); } catch (e) { console.error(e); } } }
-function renderAll() { safely(autoTasks, renderNow, renderTasks, renderBrief, renderStatus, renderMapEmpty, renderEmpty); }
+function renderAll() { safely(renderNow, renderTasks, renderBrief, renderStatus, renderMapEmpty, renderEmpty); }
 // no project at all: one clean screen that says what Overview is and how to start
 function renderEmpty() {
   const empty = live && !meta.projects.length;
@@ -557,7 +549,6 @@ for (const k in TABS) TABS[k][0].addEventListener('click', () => showTab(k));
 /* ---------------- settings: machines (over the owner's ssh), summaries, about ---------------- */
 const setEl = document.getElementById('settings'); let addOpen = false, renaming = null, sshHosts = null, keyEdit = false;
 const SERVER = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="2" width="9" height="3.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.1"/><rect x="1.5" y="6.5" width="9" height="3.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>';
-const OKI = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M3.8 6.1 5.3 7.6 8.2 4.6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
 function machines() {
   if (live) return meta.machines.map((m) => Object.assign({ sessions: meta.projects.filter((p) => p.machine === m.alias).length }, m));
   return HOSTS.filter((h) => h.sub === 'ssh').map((h) => ({ alias: h.id, name: h.name, status: 'connected', latency_ms: parseInt(h.lat, 10) || 0, sessions: G.S.filter((x) => hostOf(x).id === h.id).length, error: null }));
@@ -571,31 +562,34 @@ const SET_ICON = {
 };
 const SET_SECTIONS = { machines: 'Machines', ai: 'AI', about: 'About' };
 let setSection = 'machines';
+/** A status word beside its glyph, in its colour: run, wait, done or err. */
+const said = (tone, word) => '<span class="said sg-tone-' + tone + '">' + stateIcon(tone, { label: false }) + word + '</span>';
 /** One settings row: what it is and why on the left, its control on the right. */
 const setRow = (label, hint, control) => '<div class="set-row"><div class="set-row__text"><span class="set-row__label">' + label + '</span>' + (hint ? '<span class="set-row__hint">' + hint + '</span>' : '') + '</div><div class="set-row__control">' + control + '</div></div>';
-const setCard = (title, hint, body, tag = 'section', attrs = '') => '<' + tag + ' class="set-card"' + attrs + '>' + (title ? '<header class="set-card__head"><h3>' + title + '</h3>' + (hint ? '<p>' + hint + '</p>' : '') + '</header>' : '') + body + '</' + tag + '>';
+const setCard = (title, hint, body, tag = 'section', attrs = '') => '<' + tag + ' class="sg-group set-card"' + attrs + '>' + (title ? '<header class="set-card__head"><h3>' + title + '</h3>' + (hint ? '<p>' + hint + '</p>' : '') + '</header>' : '') + body + '</' + tag + '>';
 function machinesSection() {
   const local = G.S.filter((x) => hostOf(x).id === (HOSTS[0] && HOSTS[0].id)).length;
-  let rows = '<div class="mrow"><i class="sg-dot sg-dot--done" aria-hidden="true"></i><div class="mt"><b>This computer</b><span>' + esc((HOSTS[0] && HOSTS[0].name) || 'this computer') + ' · ' + plural(live ? meta.projects.filter((p) => p.machine === 'local').length : local, 'project', 'projects') + '</span></div></div>';
+  let rows = '<div class="sg-row"><i class="sg-dot sg-dot--done" aria-hidden="true"></i><span class="sg-row__title">This computer</span><span class="sg-row__meta">' + esc((HOSTS[0] && HOSTS[0].name) || 'this computer') + ' · ' + plural(live ? meta.projects.filter((p) => p.machine === 'local').length : local, 'project', 'projects') + '</span></div>';
   for (const m of machines()) {
     const sub = [m.alias !== m.name ? esc(m.alias) : '', STATUS_WORD[m.status] || esc(m.status), m.status === 'connected' && m.latency_ms ? m.latency_ms + ' ms' : '', m.status === 'connected' ? m.sessions + (m.sessions === 1 ? ' project' : ' projects') : ''].filter(Boolean).join(' · ');
-    rows += '<div class="mrow' + (m.alias === justAdded ? ' is-new' : '') + '"><i class="sg-dot' + (CONNECTION_DOT[m.status] || '') + '" aria-hidden="true"></i><div class="mt">' +
-      (renaming === m.alias ? '<form data-mrenameform="' + esc(m.alias) + '"><input class="sg-input sg-input--edit" value="' + esc(m.name) + '" aria-label="Name for ' + esc(m.alias) + '" maxlength="40"></form>' : '<b>' + esc(m.name) + '</b>') +
-      '<span>' + sub + '</span>' + (m.error && m.status !== 'connected' ? '<span class="merr">' + esc(m.error) + '</span>' : '') + '</div>' +
-      '<div class="mact">' + (m.status === 'connected' && !m.sessions ? '<button class="sg-btn sg-btn--primary" type="button" data-maddproject="' + esc(m.alias) + '">add project</button>' : '') + '<button class="sg-btn" type="button" data-mrename="' + esc(m.alias) + '">' + (renaming === m.alias ? 'save' : 'rename') + '</button><button class="sg-btn" type="button" data-mremove="' + esc(m.alias) + '">remove</button></div></div>';
+    const failed = m.error && m.status !== 'connected';
+    rows += '<div class="sg-row' + (failed ? ' sg-row--err' : '') + (m.alias === justAdded ? ' sg-flash' : '') + '"><i class="sg-dot' + (CONNECTION_DOT[m.status] || '') + '" aria-hidden="true"></i>' +
+      (renaming === m.alias ? '<form class="sg-row__title" data-mrenameform="' + esc(m.alias) + '"><input class="sg-input sg-input--edit" value="' + esc(m.name) + '" aria-label="Name for ' + esc(m.alias) + '" maxlength="40"></form>' : '<span class="sg-row__title">' + esc(m.name) + '</span>') +
+      '<span class="sg-row__meta">' + sub + (failed ? ' · ' + esc(m.error) : '') + '</span>' +
+      '<div class="sg-row__actions">' + (m.status === 'connected' && !m.sessions ? '<button class="sg-btn sg-btn--primary" type="button" data-maddproject="' + esc(m.alias) + '">add project</button>' : '') + '<button class="sg-btn" type="button" data-mrename="' + esc(m.alias) + '">' + (renaming === m.alias ? 'save' : 'rename') + '</button><button class="sg-btn" type="button" data-mremove="' + esc(m.alias) + '">remove</button></div></div>';
   }
   return setCard('Machines', 'Computers Overview reaches over your ssh.',
     '<div class="mlist">' + rows + '</div><footer class="set-card__foot"><button class="sg-btn" type="button" data-madd="1">Add a machine</button></footer>');
 }
 function aiSection() {
   const l = meta.llm || {}, model = esc(l.model || 'openai/gpt-oss-120b'), base = esc(l.base_url || 'https://openrouter.ai/api/v1');
-  const state = !live ? 'sample data' : !l.has_key ? '<span class="sg-tone-wait">no key yet</span>' : l.error ? '<span class="sg-tone-err">' + esc(l.error) + '</span>' : l.pending ? 'summarizing ' + l.pending : '<span class="sg-tone-done">connected</span>';
+  const state = !live ? 'sample data' : !l.has_key ? said('wait', 'no key yet') : l.error ? said('err', esc(l.error)) : l.pending ? said('run', 'summarizing ' + l.pending) : said('done', 'connected');
   const withKey = !live || (l.has_key && !keyEdit);
   const connection = withKey
     ? setRow('Status', '', state) +
       setRow('API key', 'Stored in your keychain.', '<span class="set-value">in your keychain</span><button class="sg-btn" type="button" data-llmkey="1">replace</button>') +
-      setRow('Model', '', '<input class="sg-input" name="model" value="' + model + '" spellcheck="false" placeholder="openai/gpt-oss-120b" aria-label="Model">') +
-      setRow('Endpoint', '', '<input class="sg-input" name="base_url" value="' + base + '" spellcheck="false" aria-label="Endpoint">') +
+      setRow('Model', '', '<input class="sg-input sg-input--mono" name="model" value="' + model + '" spellcheck="false" placeholder="openai/gpt-oss-120b" aria-label="Model">') +
+      setRow('Endpoint', '', '<input class="sg-input sg-input--mono" name="base_url" value="' + base + '" spellcheck="false" aria-label="Endpoint">') +
       '<footer class="set-card__foot"><span class="llm-note" id="llm-note"></span><button class="sg-btn" type="button" data-llmtest="1">test</button><button class="sg-btn sg-btn--primary" type="submit">save</button></footer>'
     : '<input type="hidden" name="model" value="' + model + '"><input type="hidden" name="base_url" value="' + base + '">' +
       setRow('Status', '', state) +
@@ -604,7 +598,7 @@ function aiSection() {
   const on = autoAnalyze();
   return setCard('Model', 'Summarizes projects and writes their journey.', connection, 'form', ' data-llm="1"') +
     setCard('Journey', '', setRow('Update automatically', 'When an agent finishes or needs you.',
-      '<button class="set-switch" type="button" role="switch" aria-checked="' + on + '" aria-label="Update the journey automatically" data-autoanalyze="1"><span class="sg-switch" aria-hidden="true"></span></button>'));
+      '<button type="button" role="switch" aria-checked="' + on + '" aria-label="Update the journey automatically" data-autoanalyze="1"><span class="sg-switch" aria-hidden="true"></span></button>'));
 }
 function aboutSection() {
   return setCard('', '', setRow('Version', '', '<span class="set-value">Overview ' + esc(meta.version || 'unknown') + '</span>') +
@@ -612,17 +606,17 @@ function aboutSection() {
 }
 function renderSettings() {
   const body = { machines: machinesSection, ai: aiSection, about: aboutSection }[setSection]();
-  let h = '<div class="set-page"><nav class="set-nav" aria-label="Settings sections"><h2>Settings</h2>' +
-    Object.entries(SET_SECTIONS).map(([key, label]) => '<button type="button" class="set-nav__item' + (key === setSection ? ' is-on' : '') + '" data-setnav="' + key + '"' + (key === setSection ? ' aria-current="page"' : '') + '>' + SET_ICON[key] + '<span>' + label + '</span></button>').join('') +
+  let h = '<div class="set-page"><nav class="sg-nav set-nav" aria-labelledby="set-title"><h2 class="sg-section-head" id="set-title"><span>settings</span><span class="sg-section-head__count">' + Object.keys(SET_SECTIONS).length + '</span></h2>' +
+    Object.entries(SET_SECTIONS).map(([key, label]) => '<button type="button" class="sg-nav__item" data-setnav="' + key + '"' + (key === setSection ? ' aria-current="page"' : '') + '>' + SET_ICON[key] + '<span class="sg-nav__label">' + label + '</span></button>').join('') +
     '</nav><div class="set-main"><header class="set-h"><h2>' + SET_SECTIONS[setSection] + '</h2><button class="sg-tag sg-tag--button" type="button" data-sclose="1" aria-label="Close settings">Esc</button></header>' + body + '</div></div>';
   if (addOpen) {
     const hosts = sshHosts || [];
     h += '<div class="sg-backdrop" data-dclose="1"></div><div class="sg-dialog sg-dialog--center" role="dialog" aria-label="Add a machine"><header class="set-h"><h3>Add a machine</h3><button class="sg-tag sg-tag--button" type="button" data-dclose="1" aria-label="Close">Esc</button></header>' +
       '<p class="sg-lead">Connects over ssh. Nothing is installed there.</p>' +
-      '<h4 class="sg-dialog__title">from your ssh config</h4><div class="hlist">' + (sshHosts === null ? '<div class="hrow"><span>reading ~/.ssh/config…</span></div>' : hosts.length ? hosts.map((x) => '<div class="hrow">' + SERVER + '<b>' + esc(x[0]) + '</b><span>' + esc(x[1]) + '</span>' + addControl(x[0], x[2]) + addError(x[0]) + '</div>').join('') : '<div class="hrow"><span>No hosts in ~/.ssh/config.</span></div>') + '</div>' +
-      '<h4 class="sg-dialog__title">or enter user@host</h4><form class="add" data-maddform="1"><input class="sg-input" id="maddi" type="text" placeholder="user@host" aria-label="ssh destination" autocomplete="off" spellcheck="false" value="' + esc(typedHost) + '"' + (adding.get(typedHost) === 'busy' ? ' disabled' : '') + '>' +
-      (adding.get(typedHost) === 'busy' ? '<span class="hbusy"><span class="spinner" aria-hidden="true"></span>connecting…</span>' : '<button class="sg-btn sg-btn--lg" type="submit">add</button>') + '</form>' +
-      (adding.get(typedHost) === 'added' ? '<p class="hnote hnote--ok">' + OKI + esc(typedHost) + ' added</p>' : addError(typedHost)) + '</div>';
+      '<h4 class="sg-dialog__title">from your ssh config</h4><div class="hlist">' + (sshHosts === null ? '<p class="hnote">reading ~/.ssh/config…</p>' : hosts.length ? hosts.map(hostRow).join('') : '<div class="sg-empty">No hosts in ~/.ssh/config.</div>') + '</div>' +
+      '<h4 class="sg-dialog__title">or enter user@host</h4><form class="add" data-maddform="1"><input class="sg-input sg-input--mono" id="maddi" type="text" placeholder="user@host" aria-label="ssh destination" autocomplete="off" spellcheck="false" value="' + esc(typedHost) + '"' + (adding.get(typedHost) === 'busy' ? ' disabled' : '') + (addError(typedHost) ? ' aria-invalid="true" aria-describedby="maddi-error"' : '') + '>' +
+      (adding.get(typedHost) === 'busy' ? said('run', 'connecting…') : '<button class="sg-btn sg-btn--lg" type="submit">add</button>') + '</form>' +
+      (adding.get(typedHost) === 'added' ? '<p class="hnote">' + said('done', esc(typedHost) + ' added') + '</p>' : addError(typedHost)) + '</div>';
   }
   setEl.innerHTML = h;
   const ri = setEl.querySelector('.sg-input--edit'); if (ri) { ri.focus(); ri.select(); }
@@ -632,14 +626,15 @@ function closeSettings() { setEl.hidden = true; addOpen = false; adding.clear();
 async function loadHosts() { sshHosts = null; renderSettings(); if (!live) { sshHosts = [['workstation', 'john@192.168.86.23', true], ['192.168.86.34', 'ubuntu@192.168.86.34', false]]; renderSettings(); return; } const r = await act('ssh_hosts'); sshHosts = r.ok ? r.value : []; renderSettings(); }
 // what adding each machine is doing, shown on its own row: 'busy' while ssh is tried, 'added', or the error it ended on
 const adding = new Map(); let typedHost = '', justAdded = null;
-const addControl = (alias, added) => added || adding.get(alias) === 'added' ? '<em class="added">' + OKI + 'added</em>'
-  : adding.get(alias) === 'busy' ? '<span class="hbusy"><span class="spinner" aria-hidden="true"></span>connecting…</span>'
+const addControl = (alias, added) => added || adding.get(alias) === 'added' ? said('done', 'added')
+  : adding.get(alias) === 'busy' ? said('run', 'connecting…')
   : '<button class="sg-btn" type="button" data-hadd="' + esc(alias) + '">' + (adding.has(alias) ? 'retry' : 'add') + '</button>';
-// the row already names the machine, so the error drops the app's "could not reach <alias>:" and keeps ssh's reason
-const addError = (alias) => {
-  const state = alias && adding.get(alias); if (!state || state === 'busy' || state === 'added') return '';
-  return '<div class="herr" role="alert"><b>Couldn’t connect</b><span>' + esc(String(state).replace(/^could not reach [^:]+:\s*/i, '')) + '</span></div>';
-};
+// the row already names the machine, so the reason drops the app's "could not reach <alias>:" and keeps ssh's
+const failure = (alias) => { const state = alias && adding.get(alias); return !state || state === 'busy' || state === 'added' ? '' : 'Couldn’t connect · ' + String(state).replace(/^could not reach [^:]+:\s*/i, ''); };
+const addError = (alias) => (failure(alias) ? '<p class="sg-field__error herr" role="alert" id="maddi-error">' + stateIcon('err', { label: false }) + '<span>' + esc(failure(alias)) + '</span></p>' : '');
+/** A host from the owner's ssh config: its name, then its address, or why it could not be reached. */
+const hostRow = ([alias, address, added]) => '<div class="sg-row' + (failure(alias) ? ' sg-row--err' : '') + '">' + SERVER + '<span class="sg-row__title sg-row__title--mono">' + esc(alias) + '</span>' +
+  '<span class="sg-row__age">' + addControl(alias, added) + '</span><span class="sg-row__meta"' + (failure(alias) ? ' role="alert"' : '') + '>' + esc(failure(alias) || address) + '</span></div>';
 async function addMachine(alias) {
   if (!live) { toast('Prototype: would add ' + alias); return; }
   adding.set(alias, 'busy'); renderSettings();
@@ -661,7 +656,7 @@ setEl.addEventListener('click', async (e) => {
   if (e.target.closest('[data-madd]')) { addOpen = true; loadHosts(); return; }
   const ap = e.target.closest('[data-maddproject]'); if (ap) { closeSettings(); openAddProject(ap.dataset.maddproject); return; }
   const lk = e.target.closest('[data-llmkey]'); if (lk) { keyEdit = lk.dataset.llmkey === '1'; renderSettings(); if (keyEdit) setEl.querySelector('[name="key"]').focus(); return; }
-  if (e.target.closest('[data-llmtest]')) { const note = document.getElementById('llm-note'); note.innerHTML = '<span class="spinner"></span> testing…'; const r = await act('llm_test'); note.innerHTML = r.ok ? '<span class="sg-tone-done">it answers</span>' : '<span class="sg-tone-err">' + esc(r.error) + '</span>'; return; }
+  if (e.target.closest('[data-llmtest]')) { const note = document.getElementById('llm-note'); note.innerHTML = stateIcon('run', { label: false }) + ' testing…'; const r = await act('llm_test'); note.innerHTML = r.ok ? said('done', 'it answers') : said('err', esc(r.error)); return; }
   const ha = e.target.closest('[data-hadd]'); if (ha) { addMachine(ha.getAttribute('data-hadd')); return; }
   const rn = e.target.closest('[data-mrename]'); if (rn) { const a = rn.getAttribute('data-mrename'); if (renaming === a) setEl.querySelector('[data-mrenameform]').requestSubmit(); else { renaming = a; renderSettings(); } return; }
   const rm = e.target.closest('[data-mremove]'); if (rm) {
@@ -678,11 +673,11 @@ setEl.addEventListener('submit', async (e) => {
   if (e.target.closest('[data-maddform]')) { const v = document.getElementById('maddi').value.trim(); if (v) { typedHost = v; addMachine(v); } }
   const lf = e.target.closest('[data-llm]'); if (lf) {
     const f = new FormData(lf), note = document.getElementById('llm-note'), withKey = !!f.get('key');
-    note.innerHTML = '<span class="spinner"></span> ' + (withKey ? 'checking the key…' : 'saving…');
+    note.innerHTML = stateIcon('run', { label: false }) + ' ' + (withKey ? 'checking the key…' : 'saving…');
     const r = await act('llm_save', null, { baseUrl: f.get('base_url'), model: f.get('model'), keyText: f.get('key') || null });
-    if (!r.ok) { note.innerHTML = '<span class="sg-tone-err">' + esc(r.error) + '</span>'; return; }
+    if (!r.ok) { note.innerHTML = said('err', esc(r.error)); return; }
     keyEdit = false; await refreshNow(); renderSettings();
-    const n2 = document.getElementById('llm-note'); if (n2) n2.innerHTML = '<span class="sg-tone-done">' + (withKey ? 'connected · pick a model and test it' : 'saved') + '</span>';
+    const n2 = document.getElementById('llm-note'); if (n2) n2.innerHTML = said('done', (withKey ? 'connected · pick a model and test it' : 'saved'));
     if (withKey) setEl.querySelector('[name="model"]')?.select();
   }
 });

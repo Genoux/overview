@@ -13,16 +13,26 @@ export const AGENTS = {
 export function agentIcon(agent, cls) { return svg((AGENTS[agent] || AGENTS.terminal).glyph, cls); }
 export function agentName(agent) { return (AGENTS[agent] || { name: agent }).name; }
 
-/** A session's state as Signal's status glyph: a spinner while it works, ◆ when it needs you, ✓ done, ✗ failed, ○ ended. */
-export function stateIcon(st) {
-  const g = {
-    run: '<g class="spin6" fill="currentColor"><circle cx="4" cy="2.5" r="1"/><circle cx="8" cy="2.5" r="1"/><circle cx="8" cy="6" r="1"/><circle cx="8" cy="9.5" r="1"/><circle cx="4" cy="9.5" r="1"/><circle cx="4" cy="6" r="1"/></g>',
-    wait: '<path d="M6 1 11 6 6 11 1 6Z" fill="currentColor"/>',
-    done: '<path d="M2.2 6.4 4.8 9 9.8 3" fill="none" stroke="currentColor" stroke-width="1.5"/>',
-    err: '<path d="M3 3l6 6M9 3 3 9" stroke="currentColor" stroke-width="1.5"/>',
-    ended: '<circle cx="6" cy="6" r="3.6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
-  };
-  const k = st === 'new' ? 'run' : st === 'idle' ? 'ended' : g[st] ? st : 'ended';
-  const label = { run: 'working', wait: 'needs you', done: 'done', err: 'failed', ended: 'ended' }[k];
-  return '<svg class="sg-icon state-icon state-icon--' + k + '" viewBox="0 0 12 12" role="img" aria-label="' + label + '"><title>' + label + '</title>' + g[k] + '</svg>';
+// Signal's five status glyphs (signal/docs/reference/README.md, Iconography); the run dots light in their nth-child order
+const GLYPH = {
+  run: '<g fill="currentColor"><circle cx="4" cy="2.5" r="1"/><circle cx="8" cy="2.5" r="1"/><circle cx="4" cy="6" r="1"/><circle cx="8" cy="6" r="1"/><circle cx="4" cy="9.5" r="1"/><circle cx="8" cy="9.5" r="1"/></g>',
+  wait: '<path d="M6 1 11 6 6 11 1 6Z" fill="currentColor"/>',
+  done: '<path d="M2.2 6.4 4.8 9 9.8 3" fill="none" stroke="currentColor" stroke-width="1.5"/>',
+  err: '<path d="M3 3l6 6M9 3 3 9" stroke="currentColor" stroke-width="1.5"/>',
+  idle: '<circle cx="6" cy="6" r="3.6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+};
+const WORD = { run: 'running', wait: 'needs you', done: 'done', err: 'failed', idle: 'ended' };
+const PULSE_SECONDS = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sg-duration-pulse')) / 1000 || 1.2;
+
+/** A state as Signal's status glyph: running dots, ◆ needs you, ✓ done, ✗ failed, ○ ended. With `label`, the glyph
+ *  carries its word for screen readers; without, the word must be beside it. `still` keeps the running dots still. */
+export function stateIcon(state, { label = true, still = false } = {}) {
+  const tone = state === 'new' ? 'run' : GLYPH[state] ? state : 'idle';
+  // the phase follows the page clock, so a row drawn again carries on turning instead of starting over
+  const turning = tone === 'run' && !still;
+  const phase = turning ? ' style="--sg-run-phase:' + -(performance.now() / 1000 % PULSE_SECONDS).toFixed(3) + 's"' : '';
+  const name = label ? ' role="img" aria-label="' + WORD[tone] + '"' : ' aria-hidden="true"';
+  // Signal's tone class animates the run dots, so still ones take the run colour without it
+  const tint = tone === 'run' && still ? '" style="color:var(--sg-status-run-fg)' : ' sg-tone-' + tone;
+  return '<svg class="sg-icon' + tint + '" viewBox="0 0 12 12"' + name + phase + '>' + GLYPH[tone] + '</svg>';
 }

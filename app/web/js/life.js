@@ -238,7 +238,7 @@ export function dialogue(a, h, r) {
     lines.push(...part); RECENT.push({ k, pair: pk });
   });
   if (RECENT.length > 12) RECENT.splice(0, RECENT.length - 12);
-  lines.push(['a', pick(r, ['right, back to my desk', 'see you later', 'good talk', 'catch you later'])], ['h', pick(r, ['see you', 'later!', 'bye'])]);
+  lines.push(['a', pick(r, ['right, back to my desk', 'see you later', 'good talk', 'catch you later'])], ['h', pick(r, ['see you', 'later', 'bye'])]);
   return lines;
 }
 function startTalk(as, ab, hs, hb, t) {
