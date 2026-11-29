@@ -18,7 +18,7 @@
 <div class="app">
   <header class="title">
     <div class="mark"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11 3.5 6 6 1 3.5Z" fill="none" stroke="currentColor"/><path d="M1 6.5 6 9 11 6.5" fill="none" stroke="var(--sg-text-disabled)"/></svg>overview</div>
-    <button class="sg-btn search" id="search-btn" type="button" title="Search projects, sessions and actions (Ctrl+K)" aria-keyshortcuts="Control+K"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="5.2" cy="5.2" r="3.4" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M7.8 7.8 10.5 10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg><span>search or jump to…</span><kbd>Ctrl K</kbd></button>
+    <button class="sg-btn search" id="search-btn" type="button" title="Search projects, sessions and actions (Ctrl+K)" aria-keyshortcuts="Control+K"><kbd>Ctrl K</kbd><span>search or jump to…</span></button>
     <div class="tright"><span class="clock" id="clock"></span><span class="sg-tag">sample data</span><button class="sg-btn sg-btn--ghost" id="demo" type="button" aria-pressed="true">live demo <span class="sg-switch" aria-hidden="true"></span></button><button class="sg-btn sg-btn--ghost sg-btn--icon" id="settings-btn" type="button" aria-label="Settings" title="Settings"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 3.5h8M2 8.5h8" stroke="currentColor" stroke-width="1.2"/><circle cx="4.5" cy="3.5" r="1.4" fill="var(--sg-surface-base)" stroke="currentColor" stroke-width="1.2"/><circle cx="7.5" cy="8.5" r="1.4" fill="var(--sg-surface-base)" stroke="currentColor" stroke-width="1.2"/></svg></button></div>
   </header>
 
@@ -99,7 +99,7 @@
   </div>
   <nav class="addproj__crumbs" id="ap-crumbs" aria-label="Folder path"></nav>
   <div class="sg-listbox addproj__list" id="ap-list" role="listbox" aria-label="Folders"></div>
-  <div class="sg-dialog__actions"><button class="sg-btn" type="button" data-apclose="1">cancel</button><button class="sg-btn sg-btn--primary" type="submit" id="ap-add">add project <kbd>Ctrl ↵</kbd></button></div>
+  <div class="sg-dialog__actions"><button class="sg-btn" type="button" data-apclose="1">cancel</button><button class="sg-btn sg-btn--primary" type="submit" id="ap-add"><kbd>Ctrl ↵</kbd>add project</button></div>
 </form>
 
 <section class="settings" id="settings" role="dialog" aria-modal="true" aria-label="Settings" hidden></section>

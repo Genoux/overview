@@ -230,7 +230,7 @@ function renderTabs(p) {
 /* ---------------- a project with no session yet: what can be started there ---------------- */
 function renderStart(p) {
   const h = '<div class="pstart"><div class="quiet"><h3>' + esc(p.name) + '</h3><p>' + esc(placeOf(p)) + '</p><div class="pstart__grid">' +
-    Object.keys(AGENTS).map((a, i) => '<button type="button" class="sg-btn sg-btn--lg" data-start="' + a + '">' + agentIcon(a) + '<span>' + esc(agentName(a)) + '</span><kbd>' + (i + 1) + '</kbd></button>').join('') +
+    Object.keys(AGENTS).map((a, i) => '<button type="button" class="sg-btn sg-btn--lg" data-start="' + a + '"><kbd>' + (i + 1) + '</kbd>' + agentIcon(a) + '<span>' + esc(agentName(a)) + '</span></button>').join('') +
     '</div><p class="quiet__next">Agents not installed on this machine say so when started. Later, + in the tab bar starts more.</p></div></div>';
   if ($('pover').dataset.pid !== p.id || !$('pover').childElementCount) { $('pover').dataset.pid = p.id; $('pover').innerHTML = h; }
 }
