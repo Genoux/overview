@@ -278,6 +278,7 @@
   transition: background-color var(--sg-duration-fast) var(--sg-easing-standard), color var(--sg-duration-fast) var(--sg-easing-standard);
 }
 .sg-nav__item:hover { color: var(--sg-text-primary); background: var(--sg-state-hover); }
+.sg-nav__item:active { background: var(--sg-state-pressed); }
 .sg-nav__item[aria-current]:not([aria-current="false"]) { color: var(--sg-text-primary); background: var(--sg-surface-selected); }
 .sg-nav__item:focus-visible { outline: var(--sg-border-width-thick) solid var(--sg-border-focus); outline-offset: calc(-1 * var(--sg-border-width-thick)); }
 .sg-nav__item > .sg-icon { flex: none; width: var(--sg-size-icon-md); height: var(--sg-size-icon-md); }
@@ -310,12 +311,9 @@
 .sg-nav__fold:disabled { visibility: hidden; }
 .sg-nav__fold > svg { width: var(--sg-size-icon-xs); height: var(--sg-size-icon-xs); transition: transform var(--sg-duration-disclosure) var(--sg-easing-standard); }
 .sg-nav__fold[aria-expanded="false"] > svg { transform: rotate(-90deg); }
+/* Children line up with their parent row: no indent, so a child's glyph sits under the parent's fold. */
 .sg-nav__children { display: grid; gap: var(--sg-border-width-hairline); margin: var(--sg-border-width-hairline) 0 var(--sg-space-4); }
-.sg-nav__children > .sg-nav__item {
-  height: var(--sg-size-control-md);
-  padding-inline-start: calc(var(--sg-size-control-sm) + var(--sg-space-4));
-  font: var(--sg-type-body-small);
-}
+.sg-nav__children > .sg-nav__item { height: var(--sg-size-control-md); font: var(--sg-type-body-small); }
 .sg-nav__item.is-ended { color: var(--sg-text-subtle); }
 .sg-nav__item.is-unread { color: var(--sg-text-primary); }
 .sg-nav__item.is-unread > .sg-nav__label { font-weight: var(--sg-font-weight-medium); }
@@ -323,7 +321,8 @@
   content: "";
   position: absolute;
   top: 50%;
-  left: calc((var(--sg-size-control-sm) - var(--sg-size-dot)) / 2);
+  /* in the row's start gutter, before its glyph */
+  left: calc((var(--sg-space-8) - var(--sg-size-dot)) / 2);
   width: var(--sg-size-dot);
   height: var(--sg-size-dot);
   margin-top: calc(var(--sg-size-dot) / -2);
@@ -378,8 +377,8 @@
 /* ------------------------------------------------------------------ tab strip
    Open documents as tabs, left to right, each closable: an editor's or a terminal's tabs, where .sg-tabs switches
    between a few fixed views. A tab is a button that opens its document (aria-current on the open one) beside the
-   button that closes it, so neither nests in the other. The open tab is ink with a 2px underline kept clear of its
-   edges; __end holds what the bar says about the whole strip. */
+   button that closes it, so neither nests in the other. The open tab is ink on a faint wash, its 2px underline
+   across its full width on the strip's hairline; __end holds what the bar says about the whole strip. */
 .sg-tabstrip {
   display: flex;
   align-items: stretch;
@@ -405,16 +404,16 @@
 }
 .sg-tabstrip__tab:hover { color: var(--sg-text-primary); background: var(--sg-state-hover); }
 .sg-tabstrip__tab:has(> .sg-tabstrip__open[aria-current]:not([aria-current="false"])), .sg-tabstrip__tab.is-unread { color: var(--sg-text-primary); }
+.sg-tabstrip__tab:has(> .sg-tabstrip__open[aria-current]:not([aria-current="false"])) { background: var(--sg-state-hover); }
 .sg-tabstrip__tab.is-unread .sg-tabstrip__label { font-weight: var(--sg-font-weight-medium); }
 .sg-tabstrip__tab::after {
   content: "";
   position: absolute;
-  left: var(--sg-space-8);
-  right: var(--sg-space-8);
+  left: 0;
+  right: 0;
   bottom: calc(-1 * var(--sg-border-width-hairline));
   height: var(--sg-border-width-thick);
   background: var(--sg-text-primary);
-  border-radius: var(--sg-radius-hair);
   opacity: 0;
   transform: scaleX(0);
   transition: opacity var(--sg-duration-base) var(--sg-easing-standard), transform var(--sg-duration-base) var(--sg-easing-standard);
