@@ -22,6 +22,8 @@
   </header>
 
   <aside class="side" id="side" aria-label="Overview and projects"></aside>
+  <div class="resizer" data-resize="side" role="separator" aria-orientation="vertical" aria-label="Resize the sidebar" title="Drag to resize" tabindex="0"></div>
+  <div class="resizer" data-resize="rail" role="separator" aria-orientation="vertical" aria-label="Resize the today and tasks panel" title="Drag to resize" tabindex="0"></div>
 
   <section class="work">
     <section class="stage" id="stage" tabindex="0" aria-label="Map of agent sessions. Drag to pan, scroll to zoom, click a machine, a project or a worker for details, Tab to visit agents that need you, Enter to open the selected one.">
@@ -91,7 +93,7 @@
   <form class="dialog2" id="ap-form" role="dialog" aria-modal="true" aria-labelledby="ap-title" autocomplete="off">
     <header class="dialog2__head"><h2 id="ap-title">Add project</h2><button class="dialog2__x" type="button" data-apclose="1" aria-label="Close">×</button></header>
     <div class="dialog2__grid">
-      <label class="field"><span>Machine</span><select class="sg-input" id="ap-machine"></select></label>
+      <div class="field"><span>Machine</span><button type="button" class="sg-input pick" id="ap-machine" aria-haspopup="menu"></button></div>
       <label class="field field--wide"><span>Folder</span><div class="pathbox"><input class="sg-input" id="ap-q" placeholder="~/Projects/…" spellcheck="false"><span class="pathbox__hint">type to filter · Tab to complete</span></div></label>
     </div>
     <div class="crumbs" id="ap-crumbs"></div>

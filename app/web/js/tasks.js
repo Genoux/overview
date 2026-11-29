@@ -1,5 +1,5 @@
-// One way to show and change tasks, used by the project's panel and by the Overview's task list. The model adds
-// most tasks and closes them as sessions finish them; the owner can still add, close, reopen, reprioritize, delete.
+// One way to show and change tasks, used by the project's panel and by the Overview's task list. Tasks are the
+// owner's own notes: added, closed, reopened, reprioritized and deleted by hand. Older ones the model added say so.
 import { live, meta, act, refreshNow } from './source.js';
 import { agentName } from './agents.js';
 
@@ -30,16 +30,18 @@ export function taskRow(t) {
   const done = !!t.done_at, sent = !done && t.sent_to && meta.sessions.find((x) => x.id === t.sent_to);
   const target = !done && !sent ? sendTarget(t) : null;
   const from = t.by_ai ? '<span class="tk__ai" title="Added by the model from ' + esc(sessionName(t.session)) + '"><b aria-hidden="true">✦</b>suggested</span>' : '';
-  const when = done ? (t.done_by ? 'done by ' + esc(sessionName(t.done_by).split(':')[0]) + ' · ' : 'done · ') + ago(t.done_at) : ago(t.at);
+  const when = done ? 'done · ' + ago(t.done_at) : ago(t.at);
   const prio = done ? '' : '<button class="tk__prio" type="button" data-tprio="' + t.id + '" title="Priority: ' + t.priority + ' (click to change)" aria-label="Priority ' + t.priority + ', change">' + FLAG + (t.priority === 'normal' ? '' : '<span>' + t.priority + '</span>') + '</button>';
   const status = sent ? '<button class="tk__sent" type="button" data-topen="' + sent.id + '" title="Open ' + esc(agentName(sent.agent)) + '">' + (sent.live && sent.state === 'run' ? '<span class="spinner" aria-hidden="true"></span>' : '') + 'with ' + esc(agentName(sent.agent)) + ' · ' + ago(t.sent_at) + '</button>' : '';
-  const send = target ? '<button class="sg-btn tk__send" type="button" data-tsend="' + t.id + '" data-tto="' + target.id + '" title="Send to ' + esc(agentName(target.agent)) + ': it types the task in, and the task is checked off once the agent says it is done" aria-label="Send to ' + esc(agentName(target.agent)) + '">' + SEND + 'send</button>' : '';
-  const acts = (done ? '<button class="sg-icon-btn" type="button" data-tundo="' + t.id + '" title="Reopen" aria-label="Reopen: ' + esc(t.title) + '">' + UNDO + '</button>' : '') +
-    '<button class="sg-icon-btn" type="button" data-tdel="' + t.id + '" title="Remove" aria-label="Remove: ' + esc(t.title) + '">' + RM + '</button>';
+  const send = target ? '<button class="sg-btn tk__send" type="button" data-tsend="' + t.id + '" data-tto="' + target.id + '" title="Send to ' + esc(agentName(target.agent)) + ': it types the task in" aria-label="Send to ' + esc(agentName(target.agent)) + '">' + SEND + 'send</button>' : '';
+  // an open task's remove lives in its right-click menu, so the card's one action, send, sits alone at its edge
+  const acts = done ? '<button class="sg-icon-btn" type="button" data-tundo="' + t.id + '" title="Reopen" aria-label="Reopen: ' + esc(t.title) + '">' + UNDO + '</button>' +
+    '<button class="sg-icon-btn" type="button" data-tdel="' + t.id + '" title="Remove" aria-label="Remove: ' + esc(t.title) + '">' + RM + '</button>' : '';
   return '<div class="tk' + (done ? ' is-done' : '') + (sent ? ' is-sent' : '') + ' tk--' + t.priority + '" data-task="' + t.id + '">' +
     '<button class="sg-checkbox tk__check" type="button" data-tcheck="' + t.id + '" aria-pressed="' + done + '" aria-label="' + (done ? 'Reopen: ' : 'Done: ') + esc(t.title) + '">' + CHECK + '</button>' +
     '<div class="tk__body"><p class="tk__title">' + esc(t.title) + '</p>' +
-    '<div class="tk__meta">' + from + prio + status + (sent ? '' : '<span class="tk__age">' + when + '</span>') + '<span class="tk__acts">' + send + acts + '</span></div></div></div>';
+    '<div class="tk__meta">' + from + prio + status + (sent ? '' : '<span class="tk__age">' + when + '</span>') + '</div></div>' +
+    '<div class="tk__acts">' + send + acts + '</div></div>';
 }
 
 /** The add field: Enter adds; "!" at the start makes it high, "!!" critical. */
@@ -71,6 +73,13 @@ export async function taskClick(e, toast, open) {
   return true;
 }
 
+/** Removes a task: from a done card's ×, or any card's right-click menu. */
+export async function removeTask(id, toast) {
+  const r = await act('task_remove', null, { id });
+  if (!r.ok) toast(r.error);
+  await refreshNow();
+}
+
 /** Handles the add field's submit; true when it was one. */
 export async function taskSubmit(e, toast) {
   const f = e.target.closest('[data-tadd]'); if (!f) return false;
@@ -85,3 +94,7 @@ export async function taskSubmit(e, toast) {
 }
 
 export const hasModel = () => !live || !!(meta.llm && meta.llm.has_key);
+const AUTO_KEY = 'overview.autoAnalyze';
+/** Whether a finished turn updates the project's summary and journey by itself: on unless the owner turned it off. */
+export const autoAnalyze = () => { try { return localStorage.getItem(AUTO_KEY) !== 'off'; } catch (e) { return true; } };
+export const setAutoAnalyze = (on) => { try { localStorage.setItem(AUTO_KEY, on ? 'on' : 'off'); } catch (e) { /* this run only */ } };

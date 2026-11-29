@@ -13,6 +13,18 @@ export function hash(str) { let h = 2166136261; for (let i = 0; i < str.length; 
 export function rng(seed) { let a = seed >>> 0; return function () { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 export function pick(r, arr) { return arr[Math.floor(r() * arr.length)]; }
 export function fmt(m) { return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; }
+/** `m` minutes back, as a sentence ends: "just now" or "5m ago". */
+// panels redraw as data refreshes: a part whose markup did not change keeps its elements, so the row under the
+// pointer stays hovered, and a click that spans a refresh still lands (a replaced element loses it)
+const drawn = new WeakMap();
+/** Shows `parts` (markup strings) in `el`, one `.part` each, replacing only the parts whose markup changed. */
+export function renderParts(el, parts) {
+  while (el.children.length < parts.length) el.append(Object.assign(document.createElement('div'), { className: 'part' }));
+  while (el.children.length > parts.length) el.lastElementChild.remove();
+  parts.forEach((html, i) => { const part = el.children[i]; if (drawn.get(part) !== html) { part.innerHTML = html; drawn.set(part, html); } });
+}
+export const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+export function fmtAgo(m) { return m < 1 ? 'just now' : fmt(m) + ' ago'; }
 export function esc(t) { return String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 export function clone(a) { return a.map((o) => Object.assign({}, o)); }
 
@@ -95,7 +107,7 @@ export const HOSTS = [
 ];
 export const PROJECTS = [
   { id: 'gramly', host: 'mac' }, { id: 'overview', host: 'mac' }, { id: 'culture', host: 'mac' }, { id: 'jb-site', host: 'mac' },
-  { id: 'hangar-roadmap', host: 'arch' }, { id: 'flow', host: 'arch' },
+  { id: 'notes-app', host: 'arch' }, { id: 'flow', host: 'arch' },
   { id: 'monotub-api', host: 'srv' }, { id: 'live-cam', host: 'srv' }
 ];
 export const INITIAL = [
@@ -105,8 +117,8 @@ export const INITIAL = [
   { id: 'c1', plot: 'culture', agent: 'claude', state: 'done', since: 41, title: 'Landing page copy pass', summary: 'ready to review · 3 files · +84 −61' },
   { id: 'c2', plot: 'culture', agent: 'gemini', state: 'done', since: 25, title: 'Image alt text', summary: 'ready to review · 9 files' },
   { id: 'j1', plot: 'jb-site', agent: 'gemini', state: 'idle', since: 1560, title: 'Case study layout', summary: 'quiet 1 day · last: picked a grid' },
-  { id: 'h1', plot: 'hangar-roadmap', agent: 'claude', state: 'wait', kind: 'question', since: 4, prio: 2, title: 'Pick the app shell', bubble: 'Electron or Tauri?', q: 'Electron or Tauri for P0? Comparison is in the session.', summary: 'compared both on Wayland' },
-  { id: 'h2', plot: 'hangar-roadmap', agent: 'codex', state: 'done', since: 52, title: 'Roadmap link check', summary: 'ready to review · 0 dead links' },
+  { id: 'h1', plot: 'notes-app', agent: 'claude', state: 'wait', kind: 'question', since: 4, prio: 2, title: 'Pick the app shell', bubble: 'Electron or Tauri?', q: 'Electron or Tauri for P0? Comparison is in the session.', summary: 'compared both on Wayland' },
+  { id: 'h2', plot: 'notes-app', agent: 'codex', state: 'done', since: 52, title: 'Roadmap link check', summary: 'ready to review · 0 dead links' },
   { id: 'f1', plot: 'flow', agent: 'codex', state: 'run', since: 23, title: 'Keyboard map', summary: '14 of 20 shortcuts · help overlay next' },
   { id: 'f2', plot: 'flow', agent: 'claude', state: 'err', since: 9, title: 'Timeline view tests', bubble: 'exit 1 · 3 failing', summary: 'pnpm test · exit 1 · 3 failing in Timeline.test.tsx' },
   { id: 'm1', plot: 'monotub-api', agent: 'claude', state: 'run', since: 15, title: 'Humidity alert endpoint', summary: 'schema done · wiring push' },
@@ -150,7 +162,7 @@ export const PSUM = {
   overview: { at: 'The world draws; labels are being placed.', next: 'Keep going, nothing needed from you.' },
   culture: { at: 'Copy pass and alt text are both finished.', next: 'Review two diffs and merge.' },
   'jb-site': { at: 'Grid picked, layout not started. Quiet a day.', next: 'Resume or archive.' },
-  'hangar-roadmap': { at: 'Shell comparison done, links checked.', next: 'Pick Electron or Tauri to unblock P0.' },
+  'notes-app': { at: 'Shell comparison done, links checked.', next: 'Pick Electron or Tauri to unblock P0.' },
   flow: { at: 'Shortcuts 14 of 20; timeline tests broke.', next: 'Fix the 3 timeline tests first.' },
   'monotub-api': { at: 'Alerts half wired, readings tested.', next: 'Merge the tests while push is wired.' },
   'live-cam': { at: 'Reconnect bug reproduced, not fixed. Quiet 2 days.', next: 'Resume when you pick it back up.' }
