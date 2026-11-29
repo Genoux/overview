@@ -193,8 +193,8 @@ function renderSide() {
   h += '<div class="side__head"><div class="sg-section-head"><span>projects</span><span class="sg-section-head__count">' + meta.projects.length + '</span></div>' + action('data-addproject="1"', 'Add project', MENU_ICON.agent) + '</div><nav class="sg-nav side__list" aria-label="Projects">';
   if (!meta.projects.length) h += '<div class="sg-empty"><div>No projects yet.</div><button class="sg-btn" type="button" data-addproject="1">add project</button></div>';
   for (const p of meta.projects) {
-    const mine = ordered(p.id), isOpen = view.project === p.id, shut = folded[p.id] && !isOpen, waits = mine.some((s) => needs(s) && unread(s));
-    h += '<div class="sg-nav__item" data-project="' + p.id + '" role="link" tabindex="0" title="' + esc(placeOf(p)) + '"' + current(isOpen && activeTab() === OVER) + '>' +
+    const mine = ordered(p.id), isOpen = view.project === p.id, shut = !!folded[p.id], waits = mine.some((s) => needs(s) && unread(s));
+    h += '<div class="sg-nav__group"><div class="sg-nav__item" data-project="' + p.id + '" role="link" tabindex="0" title="' + esc(placeOf(p)) + '"' + current(isOpen && activeTab() === OVER) + '>' +
       '<button type="button" class="sg-nav__fold" data-fold="' + p.id + '" aria-expanded="' + !shut + '" aria-label="' + (shut ? 'Show' : 'Hide') + ' its sessions"' + (mine.length ? '' : ' disabled') + '>' + ICON.chev + '</button>' +
       (renaming === p.id ? '<input class="sg-input sg-input--edit" id="sp-rename" value="' + esc(p.name) + '" aria-label="Project name" maxlength="60">' : '<span class="sg-nav__label">' + esc(p.name) + '</span>') +
       (p.machine !== 'local' ? '<span class="sg-nav__meta">' + esc(machineName(p.machine)) + '</span>' : '') + (waits ? stateIcon('wait') : '') +
@@ -202,6 +202,7 @@ function renderSide() {
     if (!shut && mine.length) h += '<div class="sg-nav__children">' + mine.map((s) => '<div class="sg-nav__item' + (s.live ? '' : ' is-ended') + (unread(s) ? ' is-unread' : '') + '" data-session="' + s.id + '" role="link" tabindex="0"' + current(isOpen && activeTab() === s.id) + '>' +
       agentIcon(s.agent) + '<span class="sg-nav__label">' + esc(titleOf(s)) + '</span>' + (pinned.has(s.id) ? '<span class="pin" title="Pinned">' + MENU_ICON.pin + '</span>' : '') +
       '<span class="sg-nav__meta">' + (s.live ? ago(s.updated) : 'ended') + '</span>' + glyphOf(s) + '</div>').join('') + '</div>';
+    h += '</div>';
   }
   h += '</nav>';
   if (h !== sideHtml) { sideHtml = h; $('side').innerHTML = h; }
