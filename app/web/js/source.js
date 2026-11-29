@@ -11,7 +11,7 @@ const clip = (t, n) => { t = plain(t); return t.length > n ? t.slice(0, n - 1) +
 let HOME = '';
 export const where = (cwd) => (HOME && cwd && cwd.startsWith(HOME) ? '~' + cwd.slice(HOME.length) : cwd || '');
 /** The latest snapshot as the app sent it: projects, sessions (terminals included), machines, tasks, llm. */
-export const meta = { version: '', host: '', machines: [], projects: [], sessions: [], tasks: [], briefs: {}, llm: null };
+export const meta = { version: '', host: '', machines: [], projects: [], sessions: [], tasks: [], journey: [], briefs: {}, llm: null };
 
 /** The map's name for a project: its folder name, with the machine when two projects share a name. */
 function plotNames(projects) {
@@ -55,7 +55,7 @@ function mapAll(snap) {
 
 function setMeta(snap) {
   HOME = snap.home || '';
-  Object.assign(meta, { version: snap.version || '', host: snap.host || '', machines: snap.machines || [], projects: snap.projects || [], sessions: snap.sessions || [], tasks: snap.tasks || [], briefs: snap.briefs || {}, llm: snap.llm || null });
+  Object.assign(meta, { version: snap.version || '', host: snap.host || '', machines: snap.machines || [], projects: snap.projects || [], sessions: snap.sessions || [], tasks: snap.tasks || [], journey: snap.journey || [], briefs: snap.briefs || {}, llm: snap.llm || null });
 }
 
 // replaces the sample data in place (the map's modules read these arrays)
@@ -63,7 +63,7 @@ function fill(snap) {
   setMeta(snap);
   const list = mapAll(snap), names = plotNames(meta.projects);
   HOSTS.length = 0; HOSTS.push({ id: 'local', name: snap.host || 'this computer', sub: 'local', lat: '' });
-  for (const m of meta.machines) if (meta.projects.some((p) => p.machine === m.alias)) HOSTS.push({ id: m.alias, name: m.name, sub: 'ssh', lat: m.latency_ms ? m.latency_ms + ' ms' : '' });
+  for (const m of meta.machines) HOSTS.push({ id: m.alias, name: m.name, sub: 'ssh', lat: m.latency_ms ? m.latency_ms + ' ms' : '' });
   PROJECTS.length = 0;
   for (const p of meta.projects) if (HOSTS.some((h) => h.id === p.machine)) PROJECTS.push({ id: names.get(p.id), host: p.machine, pid: p.id });
   INITIAL.length = 0; INITIAL.push(...list);

@@ -1,4 +1,4 @@
-// Rendering v10: a tiny world after Hangar's floor. Camera, the grid, machine islands, plots with names flat on the floor, desk slabs, creatures, overlays.
+// Rendering v10: a tiny world. Camera, the grid, machine islands, plots with names flat on the floor, desk slabs, creatures, overlays.
 // No scenery: the world is geometry on a grid. Night darkens the plane; creatures and status colours are never shaded.
 import { G, C, FONT, hash, wantsDesk, reduce, hostOf, byId, fmt, esc, waiting } from './core.js';
 import { gene, sprite, coat, GLYPH, TOP } from './creatures.js';
@@ -29,23 +29,27 @@ function boundsOf(list) {
   for (const r of list) for (const [u, v] of [[r.u0, r.v0], [r.u1, r.v0], [r.u0, r.v1], [r.u1, r.v1]]) { const X = (u - v) * 16, Y = (u + v) * 8; x0 = Math.min(x0, X); x1 = Math.max(x1, X); y0 = Math.min(y0, Y); y1 = Math.max(y1, Y); }
   return { x0: x0 - 24, x1: x1 + 24, y0: y0 - 80, y1: y1 + 24 };
 }
+// the rail floats over the map's left side (G.inset, in CSS pixels): framing fits what stays in view, the rest of the
+// map keeps its size and place so dragging the rail never redraws it at another size
+const shownWidth = () => G.W / G.dpr - (G.inset || 0);
+function aim(b, z) { const a = (b.x0 + b.x1) / 32 - (G.inset || 0) / (32 * z), bb = (b.y0 + b.y1) / 16; G.tgt.u = (a + bb) / 2; G.tgt.v = (bb - a) / 2; G.tgt.z = z; }
 export function frameTo(list, instant, minFloor) {
-  const b = boundsOf(list), zMax = Math.min(G.W / G.dpr / (b.x1 - b.x0), G.H / G.dpr / (b.y1 - b.y0)); let z = G.levels[0];
+  const b = boundsOf(list), zMax = Math.min(shownWidth() / (b.x1 - b.x0), G.H / G.dpr / (b.y1 - b.y0)); let z = G.levels[0];
   for (const l of G.levels) if (l <= zMax) z = l;
-  const a = (b.x0 + b.x1) / 32, bb = (b.y0 + b.y1) / 16; G.tgt.u = (a + bb) / 2; G.tgt.v = (bb - a) / 2; G.tgt.z = z;
+  aim(b, z);
   if (minFloor) {
     const floor = G.levels.find((l) => l >= 0.45) || G.levels[0];
     if (zMax < Math.max(z, floor)) {
       G.tgt.z = Math.max(z, floor);
       const urgent = G.S.filter((s) => s.state === 'wait' || s.state === 'err').map((s) => body(s)).map((b) => ({ u0: b.u - 3, v0: b.v - 3, u1: b.u + 3, v1: b.v + 3 }));
-      if (urgent.length) { const ub = boundsOf(urgent), zU = Math.min(G.W / G.dpr / (ub.x1 - ub.x0), G.H / G.dpr / (ub.y1 - ub.y0)); let z2 = G.levels[0]; for (const l of G.levels) if (l <= zU) z2 = l; G.tgt.z = Math.max(z2, floor); const a2 = (ub.x0 + ub.x1) / 32, b2 = (ub.y0 + ub.y1) / 16; G.tgt.u = (a2 + b2) / 2; G.tgt.v = (b2 - a2) / 2; }
+      if (urgent.length) { const ub = boundsOf(urgent), zU = Math.min(shownWidth() / (ub.x1 - ub.x0), G.H / G.dpr / (ub.y1 - ub.y0)); let z2 = G.levels[0]; for (const l of G.levels) if (l <= zU) z2 = l; aim(ub, Math.max(z2, floor)); }
     }
   }
   if (instant || reduce) Object.assign(G.cam, G.tgt);
 }
 export function fit(instant) { frameTo(G.world.hoods, instant, true); }
 export function zoomTo(z, X, Y) {
-  z = Math.max(G.levels[0], Math.min(G.levels[G.levels.length - 1], z)); if (X == null) { X = G.W / 2; Y = G.H / 2; }
+  z = Math.max(G.levels[0], Math.min(G.levels[G.levels.length - 1], z)); if (X == null) { X = (G.W + (G.inset || 0) * G.dpr) / 2; Y = G.H / 2; }
   const saved = Object.assign({}, G.cam); Object.assign(G.cam, G.tgt);
   const w = toW(X, Y); G.cam.z = z; const w2 = toW(X, Y); G.tgt.u = G.cam.u + (w[0] - w2[0]); G.tgt.v = G.cam.v + (w[1] - w2[1]); G.tgt.z = z;
   Object.assign(G.cam, saved); if (reduce) Object.assign(G.cam, G.tgt);
@@ -94,12 +98,12 @@ function drawGrid() {
 }
 const pad2 = (n) => { n = Math.round(n); return (n < 0 ? '−' : '') + (Math.abs(n) < 10 ? '0' : '') + Math.abs(n); };
 function drawGraticule() {
-  const p = P(), o = origin(), r = visibleRange(), tick = 6 * G.dpr, dpr = G.dpr;
+  const p = P(), o = origin(), r = visibleRange(), tick = 6 * G.dpr, dpr = G.dpr, L = (G.inset || 0) * dpr;
   font(11); ctx.fillStyle = C.subtle; ctx.strokeStyle = C.tick; ctx.lineWidth = 1; ctx.beginPath(); ctx.textBaseline = 'top'; ctx.textAlign = 'center';
   const bTop = -o[1] / (8 * p);
-  for (let i = Math.ceil(r.u0 / 8) * 8; i <= r.u1; i += 8) { const X = o[0] + (2 * i - bTop) * 16 * p; if (X > 60 * dpr && X < G.W - 230 * dpr) { ctx.moveTo(Math.round(X) + 0.5, 0); ctx.lineTo(Math.round(X) + 0.5, tick); ctx.fillText('u ' + pad2(i), X, tick + 3 * dpr); } }
+  for (let i = Math.ceil(r.u0 / 8) * 8; i <= r.u1; i += 8) { const X = o[0] + (2 * i - bTop) * 16 * p; if (X > L + 60 * dpr && X < G.W - 230 * dpr) { ctx.moveTo(Math.round(X) + 0.5, 0); ctx.lineTo(Math.round(X) + 0.5, tick); ctx.fillText('u ' + pad2(i), X, tick + 3 * dpr); } }
   const aLeft = -o[0] / (16 * p); ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  for (let i = Math.ceil(r.v0 / 8) * 8; i <= r.v1; i += 8) { const Y = o[1] + (aLeft + 2 * i) * 8 * p; if (Y > 34 * dpr && Y < G.H - 160 * dpr) { ctx.moveTo(0, Math.round(Y) + 0.5); ctx.lineTo(tick, Math.round(Y) + 0.5); ctx.fillText('v ' + pad2(i), tick + 4 * dpr, Y); } }
+  for (let i = Math.ceil(r.v0 / 8) * 8; i <= r.v1; i += 8) { const Y = o[1] + (aLeft + 2 * i) * 8 * p; if (Y > 34 * dpr && Y < G.H - 160 * dpr) { ctx.moveTo(L, Math.round(Y) + 0.5); ctx.lineTo(L + tick, Math.round(Y) + 0.5); ctx.fillText('v ' + pad2(i), L + tick + 4 * dpr, Y); } }
   ctx.stroke();
 }
 
@@ -109,17 +113,23 @@ function slabFaces(u0, v0, u1, v1, th, cl, cr) {
   ctx.fillStyle = cl; poly([a, b, [b[0], b[1] + th], [a[0], a[1] + th]]); ctx.fill();
   ctx.fillStyle = cr; poly([b, c, [c[0], c[1] + th], [b[0], b[1] + th]]); ctx.fill();
 }
-// a machine island: Hangar's plotter-paper dots, corner ticks; selected in accent, hovered in a stronger line
+// a machine island: plotter-paper dots, corner ticks; selected in accent, hovered in a stronger line
 function drawIsland(isl) {
   const on = G.sel.area && G.sel.area.kind === 'island' && G.sel.area.id === isl.h.id, over = G.hover.area && G.hover.area.id === isl.h.id && G.hover.area.kind !== 'plot';
   slabFaces(isl.u0, isl.v0, isl.u1, isl.v1, 8, C.islandL, C.islandR);
   rhombus(isl.u0, isl.v0, isl.u1, isl.v1); ctx.fillStyle = C.islandTop; ctx.fill();
   rhombus(isl.u0, isl.v0, isl.u1, isl.v1); ctx.strokeStyle = on ? C.accent : over ? C.strong : C.islandEdge; ctx.lineWidth = 1; ctx.stroke();
-  {   // corner ticks, as Hangar frames each host
+  {   // corner ticks frame each host
     ctx.strokeStyle = on ? C.accent : C.strong; ctx.beginPath(); const L = 1.2;
     for (const [u, v, du, dv] of [[isl.u0, isl.v0, 1, 1], [isl.u1, isl.v0, -1, 1], [isl.u1, isl.v1, -1, -1], [isl.u0, isl.v1, 1, -1]]) { line(u, v, u + du * L, v); line(u, v, u, v + dv * L); }
     ctx.stroke();
   }
+  if (isl.empty) drawEmptyPlot(isl);
+}
+function drawEmptyPlot(isl) {
+  const { u0, v0, w, d } = isl.empty, over = G.hover.area && G.hover.area.kind === 'add' && G.hover.area.id === isl.h.id;
+  rhombus(u0, v0, u0 + w, v0 + d); ctx.setLineDash([2, 2]); ctx.lineWidth = 1; ctx.strokeStyle = over ? C.strong : C.plateEdge; ctx.stroke(); ctx.setLineDash([]);
+  floorText('+ add project', u0 + 0.6, v0 + d / 2 - 0.45, over ? 0.85 : 0.5);
 }
 // names lie flat on the floor in a normal font: text runs along the u axis and its height along v, drawn sharp at screen
 // resolution between the ground layer and the creatures (so creatures walk over it)
@@ -131,7 +141,7 @@ function drawFloorText() {
   for (const f of floorQ) { const q = toS(f.u, f.v); ctx.globalAlpha = f.alpha; ctx.setTransform(s, s / 2, -s, s / 2, q[0], q[1]); ctx.fillText(f.text, 0, 0); }
   ctx.restore(); floorQ.length = 0;
 }
-// Hangar's plotter-paper ground: a dot every half cell; the dots around each desk light up in its session's colour
+// plotter-paper ground: a dot every half cell; the dots around each desk light up in its session's colour
 // (waiting pulses, running breathes, done glows faint), so the floor itself shows where things happen
 function litDots(isl) {
   const lights = [];
@@ -157,13 +167,13 @@ function drawPlate(room) {
   slabFaces(u0, v0, u0 + w, v0 + d, th, C.faceL, C.faceR);
   rhombus(u0, v0, u0 + w, v0 + d); ctx.fillStyle = C.plate; ctx.fill();
   ctx.lineWidth = 1; ctx.strokeStyle = on ? C.accent : over ? C.strong : C.plateEdge; ctx.stroke();
-  // on the floor just in front of the plot, as Hangar labels a workspace under it: the plot itself is full of slabs and blobs
+  // on the floor just in front of the plot: the plot itself is full of slabs and blobs
   // shortened to fit its plot: about 0.3 cell per character at this size
   const fit = Math.max(4, Math.floor((w - 0.4) / 0.3)), name = room.project.length > fit ? room.project.slice(0, fit - 1) + '…' : room.project;
   floorText(name, u0 + 0.2, v0 + d + 0.1, on || over ? 0.75 : 0.42);
 }
 /* ---------------- creatures ---------------- */
-/* ---------- the session's slab, ported from Hangar (inputs/floor/blobs.js): a floating pane of glass lit by the session ----------
+/* ---------- the session's slab: a floating pane of glass lit by the session ----------
    running: three lines typing with a cursor · waiting: a cut gem that pulses · done: a check · failed: cracked, the right half
    sagging, glitching now and then · asleep (or no session at the desk): dark glass. 12 x 10 art pixels. */
 const SW = 12, SH = 10, DIA7 = ['...X...', '..XXX..', '.XXXXX.', 'XXXXXXX', '.XXXXX.', '..XXX..', '...X...'], CHECK = ['.....X', '....X.', 'X..X..', '.XX...'];
@@ -194,7 +204,7 @@ function gem(x, y, Q, on) {
   const e = on ? Q.rim : Q.ring2; R(x + 6, y + 3, 1, 1, e); R(x + 5, y + 4, 1, 1, e); R(x + 4, y + 5, 1, 1, e); R(x + 3, y + 6, 1, 1, e);
   R(x + 3, y + 1, 1, 1, Q.rimHi); R(x + 2, y + 2, 2, 1, Q.rimHi); R(x + 1, y + 3, 1, 1, Q.rimHi);
 }
-// t is in ticks of 1/10 s, like Hangar's floor clock; idx gives each slab its own text
+// t is in ticks of 1/10 s; idx gives each slab its own text
 function hslab(x, y, st, t, idx) {
   const Q = tonesFor(st), tt = Math.floor(t * 10) + idx * 7;
   if (st === 'run') {
@@ -266,7 +276,7 @@ export const labelQ = [];
 function drawCreature(s, b, t) {
   const f = toS(b.u, b.v), k = Math.max(1, Math.round(P())), X = Math.round(f[0]), Y = Math.round(f[1]), g = gene(s.id), dpr = G.dpr;
   const seed = (hash(s.id) % 997) / 997, atDesk = wantsDesk(s) && b.atDesk, flat = s.state === 'err' && atDesk;
-  // while it works, the blob's lit edge catches its slab's colour (as in Hangar)
+  // while it works, the blob's lit edge catches its slab's colour
   const tint = atDesk ? { run: C.run, wait: C.wait, err: C.err }[s.state] || null : null;
   const face = faceFor(s, b, t, seed), spr = sprite(s, face, s.state === 'idle', flat, tint), sw = spr.width * k, sh = spr.height * k;
   let lift = 0, squash = 0;
@@ -468,13 +478,13 @@ const edgesEl = document.getElementById('edges'), edgeEls = {};
 const CROSS = '<svg class="sg-icon sg-tone-err" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" stroke-width="1.5"/></svg>';
 export const DIAM = '<svg class="sg-icon sg-tone-wait" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11 6 6 11 1 6Z" fill="currentColor"/></svg>';
 export function edgeMarkers(onLocate) {
-  const cw = G.W / G.dpr, ch = G.H / G.dpr, pad = 26, seen = {};
+  const L = G.inset || 0, cw = G.W / G.dpr, ch = G.H / G.dpr, pad = 26, seen = {};
   for (const s of G.S) {
     if ((s.state !== 'wait' && s.state !== 'err') || !G.boxes[s.id]) continue;
     const b = G.boxes[s.id], x = b.fx / G.dpr, y = (b.y + b.h / 2) / G.dpr;
-    if (x > 0 && x < cw && y > 0 && y < ch) continue;
+    if (x > L && x < cw && y > 0 && y < ch) continue;
     seen[s.id] = 1;
-    const cx = cw / 2, cy = ch / 2, dx = x - cx, dy = y - cy, sc = Math.min((cw / 2 - pad - 60) / Math.abs(dx || 1e-6), (ch / 2 - pad - 34) / Math.abs(dy || 1e-6)), ang = Math.atan2(dy, dx) * 180 / Math.PI;
+    const cx = (L + cw) / 2, cy = ch / 2, dx = x - cx, dy = y - cy, sc = Math.min(((cw - L) / 2 - pad - 60) / Math.abs(dx || 1e-6), (ch / 2 - pad - 34) / Math.abs(dy || 1e-6)), ang = Math.atan2(dy, dx) * 180 / Math.PI;
     let el = edgeEls[s.id];
     if (!el) { el = document.createElement('button'); el.type = 'button'; el.className = 'sg-edge-marker'; el.addEventListener('click', () => onLocate(s.id)); edgesEl.appendChild(el); edgeEls[s.id] = el; }
     el.classList.toggle('sg-edge-marker--err', s.state === 'err');
@@ -525,10 +535,13 @@ export function minimap() {
 }
 export function mmJump(e) { const r = mm.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * mm.width, y = (e.clientY - r.top) / r.height * mm.height, X = (x - mmT.ox) / mmT.sc, Y = (y - mmT.oy) / mmT.sc, a = X / 16, b = Y / 8; G.tgt.u = (a + b) / 2; G.tgt.v = (b - a) / 2; if (reduce) Object.assign(G.cam, G.tgt); }
 export function hitAgent(X, Y) { const dpr = G.dpr; let f = null; for (const s of G.S) { const b = G.boxes[s.id]; if (b && X >= b.x - 4 * dpr && X <= b.x + b.w + 4 * dpr && Y >= b.y - 4 * dpr && Y <= b.y + b.h + 2 * dpr) f = s.id; } return f; }
-// the area under the pointer: a project plot or a machine island
+// the area under the pointer: a project plot, the empty plot of a machine with no project, or a machine island
 export function hitArea(X, Y) {
   const w = toW(X, Y), k = key(Math.floor(w[0]), Math.floor(w[1])), room = G.world.roomAt[k], x = G.world.walk[k];
   if (room && room.kind === 'office') return { kind: 'plot', id: room.project };
-  if (x != null && x >= 0) return { kind: 'island', id: G.world.hoods[x].h.id };
+  if (x == null || x < 0) return null;
+  const isl = G.world.hoods[x], e = isl.empty;
+  if (e && w[0] >= e.u0 && w[0] < e.u0 + e.w && w[1] >= e.v0 && w[1] < e.v0 + e.d) return { kind: 'add', id: isl.h.id };
+  return { kind: 'island', id: isl.h.id };
   return null;
 }
