@@ -37,7 +37,7 @@ The tests generate 20,000 random blobs and expect zero rule breaks. The blob lab
 
 ## 2. Free time: home, and visits
 
-Like Hangar's floor, every blob belongs to its desk. A free blob (a finished session) lives around its own plot:
+Every blob belongs to its desk. A free blob (a finished session) lives around its own plot:
 
 | Activity | Who likes it most |
 |---|---|
@@ -65,7 +65,7 @@ It picks at random among its **top three**, weighted by pull.
 
 ## 4. The world
 
-Tiny and dense, after Hangar: one island per machine, side by side, joined by short bridges. Each project plot holds its desks, each with the session's slab (lit by its state, dark when asleep), and a front row where its blobs nap and play and where visitors stand. Names are written on the floor in front of each plot; machine names float at the top of their island and step aside for any message.
+Tiny and dense: one island per machine, side by side, joined by short bridges. Each project plot holds its desks, each with the session's slab (lit by its state, dark when asleep), and a front row where its blobs nap and play and where visitors stand. Names are written on the floor in front of each plot; machine names float at the top of their island and step aside for any message.
 
 ## 5. Work always wins
 
