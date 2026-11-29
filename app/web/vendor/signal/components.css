@@ -315,7 +315,8 @@
 }
 /* The fold is a button of its own inside the row, so it answers the pointer like an icon button. */
 .sg-nav__fold:hover { color: var(--sg-text-primary); background: var(--sg-state-hover-control); }
-.sg-nav__fold:disabled { visibility: hidden; }
+/* A row with no children keeps its fold, closed and still, so every row's label starts at the same place. */
+.sg-nav__fold:disabled { color: var(--sg-text-subtle); background: none; cursor: default; }
 .sg-nav__fold > svg { width: var(--sg-size-icon-xs); height: var(--sg-size-icon-xs); transition: transform var(--sg-duration-disclosure) var(--sg-easing-standard); }
 .sg-nav__fold[aria-expanded="false"] > svg { transform: rotate(-90deg); }
 /* Children step in like a folder tree: a child's glyph sits under its parent's label, its highlight spans the row. */
