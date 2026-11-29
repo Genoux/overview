@@ -1,41 +1,31 @@
+<img src="app/src-tauri/icons/icon.png" width="80" alt="">
+
 # Overview
 
-A small session manager for coding agents. Start Claude Code or Codex sessions
-from Overview; each keeps running in the background even when the app closes,
-its terminal opens inside Overview, and a brief tells you where every project
-stands: what needs you, what was done, what is left, what to do next.
-Desktop app (Tauri), for macOS and Linux. Nothing else to install: Overview
-keeps the sessions alive itself.
+Overview keeps track of your coding agents so you always know what's next.
+It shows what needs you, what's running and what's done across all your
+machines, and keeps a short list of tasks. End the day knowing what's left,
+and start the next one knowing where to begin.
+
+![Overview showing agent sessions across three machines](.github/assets/screenshot.png)
 
 ## Install
 
-Download the `.AppImage` from the repo's Releases page (alpha builds are
-marked pre-release). It runs on any distro, on Wayland or X11:
+Download the latest build from [Releases](https://github.com/Genoux/overview/releases):
+the `.AppImage` for Linux or the `.app.zip` for macOS.
+
+On Linux, make it executable and run it:
 
 ```sh
 chmod +x Overview_*.AppImage && ./Overview_*.AppImage
 ```
 
-macOS: download the `.app.zip`, unzip, move `Overview.app` to Applications.
-It is unsigned: the first time, right-click › Open.
+On macOS, move `Overview.app` to Applications. It isn't signed yet, so
+right-click it and choose Open the first time.
 
-## Run from source
-
-```sh
-# Linux needs, once: WebKitGTK 4.1 and OpenSSL dev packages from your distro (e.g. webkit2gtk-4.1 on Arch)
-app/run.sh        # debug build; the first run compiles for a minute or two
-cargo run -p overview-core --bin overview-probe -- --summary   # session counts in the terminal
-```
-
-## Check
+## Develop
 
 ```sh
-scripts/check     # fmt, clippy -D warnings, tests
-scripts/build     # release packages into dist/ (AppImage on Linux, zipped .app on macOS)
+app/run.sh
+scripts/check
 ```
-
-## Release
-
-Tag-driven (jb-toolkit `RULES.md` R4): `jb bump X.Y.Z` on a branch, merge,
-`jb tag` on main, push the tag. The Release workflow builds the macOS app and the
-Linux AppImage and drafts a GitHub release.
