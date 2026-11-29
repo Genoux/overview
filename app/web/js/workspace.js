@@ -344,8 +344,8 @@ function sessionActions(id) {
       : { label: 'mark as unread', icon: MENU_ICON.unread, run: () => { seen[id] = UNREAD; saveSeen(); render(); } }),
     '-',
     !s.live && { label: agent ? 'resume' : 'reopen', icon: MENU_ICON.resume, run: () => { openSession(id); resumeSession(s); } },
-    s.live && { label: agent ? 'end session' : 'close terminal', icon: MENU_ICON.stop, danger: true, confirm: 'click again to end', run: () => endSession(id) },
-    !s.live && { label: 'remove', icon: MENU_ICON.remove, danger: true, run: () => closeSession(id) },
+    s.live && { label: agent ? 'end session' : 'close terminal', icon: MENU_ICON.stop, run: () => endSession(id) },
+    { label: 'remove', icon: MENU_ICON.remove, danger: true, run: () => closeSession(id) },
   ];
 }
 async function endSession(id) {
