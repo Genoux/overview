@@ -312,11 +312,12 @@ fn attach(
             first.splice(0..0, b"\x1b[?1049h".iter().copied());
         }
         first.extend(s.parser.screen().state_formatted());
+        // A client that cannot take the screen (one that sent a command and left, as closing a tab does) gets no
+        // output, but the commands it sent are still read below.
         let mut conn = conn;
-        if conn.write_all(&first).is_err() {
-            return;
+        if conn.write_all(&first).is_ok() {
+            s.client = Some(conn);
         }
-        s.client = Some(conn);
     }
     let (screen, input, master, killer) = (
         screen.clone(),
@@ -526,6 +527,29 @@ mod tests {
         c.write_all(&frame(INPUT, b"\n")).unwrap();
         assert!(wait_for(|| title_is("done")));
         c.write_all(&frame(INPUT, b"\n")).unwrap();
+        holder.join().unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_client_that_takes_no_screen_is_still_heard() {
+        let dir =
+            std::env::temp_dir().join(format!("overview-command-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let argv = ["sh", "-c", "sleep 30"].map(String::from);
+        let d = dir.clone();
+        let holder = std::thread::spawn(move || run(&d, Path::new("/"), &argv));
+        assert!(wait_for(|| socket(&dir).exists()));
+
+        // a client that sends a command and leaves (closing a tab) cannot take the screen the holder writes first
+        let mut c = UnixStream::connect(socket(&dir)).unwrap();
+        c.shutdown(std::net::Shutdown::Read).unwrap();
+        c.write_all(&frame(KILL, &[])).unwrap();
+        assert!(
+            wait_for(|| exit_file(&dir).exists()),
+            "the agent ignored a command from a client that took no screen"
+        );
+
         holder.join().unwrap().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
