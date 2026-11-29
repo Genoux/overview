@@ -40,7 +40,9 @@
 }
 
 /* ------------------------------------------------------------------ button
-   26px, keycapped, quiet. One primary per container. */
+   26px, keycapped, quiet. One primary per container.
+   Centred JetBrains Mono reads a pixel high: measured 2026-11-22 in Overview on Linux, a 26px button had 6px above
+   its label's ink and 8px below. Two hairlines of top padding move the content down one pixel. */
 .sg-btn {
   appearance: none;
   margin: 0;
@@ -48,7 +50,7 @@
   display: inline-flex;
   align-items: center;
   gap: calc(var(--sg-space-6) + var(--sg-border-width-hairline));
-  padding-inline: var(--sg-space-4) var(--sg-space-8);
+  padding: calc(2 * var(--sg-border-width-hairline)) var(--sg-space-8) 0 var(--sg-space-4);
   font: var(--sg-type-control);
   color: var(--sg-text-primary);
   white-space: nowrap;
@@ -59,20 +61,7 @@
   transition: background-color var(--sg-duration-fast) var(--sg-easing-standard), border-color var(--sg-duration-fast) var(--sg-easing-standard), color var(--sg-duration-fast) var(--sg-easing-standard);
 }
 .sg-btn:not(:has(kbd, .sg-kbd)) { padding-inline: var(--sg-space-8); }
-/* A keycap sits the same 3px from the button's top, bottom and leading edge at every button height: it stretches to
-   the button minus its margins, and the leading padding equals them. The top margin gives back the centring shift. */
-.sg-btn:has(> :is(kbd, .sg-kbd):first-child) { --sg-btn-inset: calc(var(--sg-space-2) + var(--sg-border-width-hairline)); padding-inline-start: var(--sg-btn-inset); }
-.sg-btn > :is(kbd, .sg-kbd) {
-  display: inline-grid;
-  place-items: center;
-  align-self: stretch;
-  margin-block: calc(var(--sg-btn-inset) - 2 * var(--sg-font-optical-offset-mono)) var(--sg-btn-inset);
-  /* The keycap's thick bottom edge pushes its centred letter half a pixel above the label's baseline. */
-  padding-top: var(--sg-border-width-hairline);
-  line-height: 1;
-}
-/* A trailing switch keeps the inset it has above and below. */
-.sg-btn:has(> .sg-switch:last-child) { padding-inline-end: calc((var(--sg-size-control-sm) - var(--sg-size-switch-h)) / 2); }
+.sg-btn > :is(kbd, .sg-kbd) { margin-top: calc(-2 * var(--sg-border-width-hairline)); }
 .sg-btn:hover { border-color: var(--sg-border-strong); }
 .sg-btn--primary { background: var(--sg-accent-bg); border-color: var(--sg-accent-border); }
 .sg-btn--primary:hover { background: var(--sg-accent-bg-hover); border-color: var(--sg-accent-border); }
@@ -81,7 +70,7 @@
 .sg-btn--ghost {
   height: var(--sg-size-control-sm);
   gap: var(--sg-space-6);
-  padding-inline: var(--sg-space-8);
+  padding: calc(2 * var(--sg-border-width-hairline)) var(--sg-space-8) 0;
   color: var(--sg-text-secondary);
   background: none;
   border-width: 0;
@@ -1283,7 +1272,7 @@
 /* ------------------------------------------------------------------ menu
    A popover of actions (right-click, ⋯): an icon and a verb per row, no title, no description. Groups are split by
    .sg-popover__rule; the destructive action comes last, in the error tone. */
-.sg-menu { display: grid; gap: var(--sg-space-2); padding: var(--sg-space-4); outline: none; }
+.sg-menu { display: grid; padding: var(--sg-space-4); outline: none; }
 .sg-menu > .sg-popover__rule { margin: var(--sg-space-4) 0; }
 .sg-menu__item {
   display: flex;
@@ -1299,9 +1288,8 @@
   border: 0;
   border-radius: var(--sg-radius-md);
   cursor: pointer;
-  transition: background-color var(--sg-duration-fast) var(--sg-easing-standard), color var(--sg-duration-fast) var(--sg-easing-standard);
 }
-.sg-menu__item > .sg-icon { flex: none; width: var(--sg-size-icon-md); height: var(--sg-size-icon-md); color: var(--sg-text-secondary); }
+.sg-menu__item > .sg-icon { flex: none; width: 14px; height: 14px; color: var(--sg-text-secondary); }
 .sg-menu__item:hover:not(:disabled), .sg-menu__item:focus-visible { background: var(--sg-state-hover-control); outline: none; }
 .sg-menu__item:disabled { color: var(--sg-text-disabled); cursor: default; }
 .sg-menu__item:disabled > .sg-icon { color: inherit; }
