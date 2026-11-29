@@ -86,7 +86,7 @@ fn a_session_starts_survives_its_client_ends_and_resumes() {
     );
     c.write_all(&frame(INPUT, b"ask\n")).unwrap();
     assert!(
-        wait_for(|| owned::list(&root, &home)[0].hook == Some(State::Wait)),
+        wait_for(|| owned::list(&root, &home)[0].signal == Some(State::Wait)),
         "the agent's hook did not reach the session list"
     );
 

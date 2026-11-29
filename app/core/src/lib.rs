@@ -2,6 +2,7 @@
 //! one normalized shape (`sources`, `model`) for the summaries. It never writes to an agent's files and never opens
 //! credential files.
 pub mod hold;
+pub mod journey;
 pub mod machines;
 pub mod model;
 pub mod owned;
