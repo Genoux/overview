@@ -36,20 +36,17 @@ Overview is the "where am I, across everything" layer. It watches every coding-a
 | Orca hook scripts | `~/.orca/agent-hooks/{claude,codex,cursor,gemini}-hook.sh` | Orca already instruments Claude, Codex, Cursor and Gemini. |
 | Claude Code transcripts | `~/.claude/projects/*/*.jsonl` | 26 project folders, including 5 `ssh-*` ones (remote sessions). |
 | Codex transcripts | `~/.codex/sessions/2026/...` | Codex session JSONL. |
-| Hangar plan | `~/Desktop/@john/hangar-roadmap` | Approved roadmap with a **Floor** creature scene (`inputs/floor/blobs.js`), needs-you panel, Overview table, Signal design tokens. |
 
 Orca's states map one-to-one onto creature behaviour: `working` = typing, `waiting` = hand raised, `done` = resting. That makes v1 small.
 
 ## Open questions
 
-The first question changes everything else. Hangar's approved roadmap already has a Floor with blob creatures, a needs-you panel and an Overview table. But Hangar is an agent *runner*: it spawns agents, makes worktrees and opens PRs. It targets Arch only and runs 29 to 36 weeks. Overview only *watches*, runs on macOS and Linux, and could ship a first build in weeks.
-
-- [ ] **Hangar or Overview?** My recommendation: build Overview first as a separate observer on top of Orca. Hangar's Floor and inbox designs carry over, and Hangar can absorb Overview later.
+- [x] **Standalone:** Overview is its own app, a lightweight session manager rather than a full agent runner (decided 2026-11-28).
 - [ ] **Read-only in v1?** My recommendation: yes. A raised hand shows why, and one click jumps to that pane in Orca. Answering from Overview comes later.
 - [x] **LLM:** OpenRouter with the owner's key for now, behind a provider-agnostic adapter; out-of-the-box options decided before any public release (see LLM plan).
 - [ ] **Sources in order:** I propose Orca on this Mac, then the Arch workstation and home server over SSH, then cloud sessions (Codex cloud, Claude Code on the web). Is anything missing?
 - [ ] **Where it lives on screen:** a full window, a second-monitor wall, or a small always-on-top pane plus a menu-bar count?
-- [ ] **Creatures:** reuse Hangar's grey blobs, or give each agent type its own species (Claude, Codex, Gemini)?
+- [ ] **Creatures:** one grey blob for every agent, or give each agent type its own species (Claude, Codex, Gemini)?
 - [ ] **Name:** "Overview" is a working name.
 
 ## LLM plan (decided 2026-11-05)
@@ -107,12 +104,12 @@ Remote hosts: the same binary runs on the remote machine in `probe` mode over SS
 
 | Layer | Choice | Why |
 |---|---|---|
-| App shell | **Tauri 2** (Rust core + web UI) | macOS + Linux from one codebase. Much lighter than Electron, which matters for an always-on monitor. Fallback: Electron, if WebKitGTK on Wayland gives trouble (Hangar's research already covers Electron on Wayland). |
+| App shell | **Tauri 2** (Rust core + web UI) | macOS + Linux from one codebase. Much lighter than Electron, which matters for an always-on monitor. Fallback: Electron, if WebKitGTK on Wayland gives trouble. |
 | Collectors, SSH probe | Rust (`notify` file watching, `serde_json`, system `ssh` with ControlMaster) | One binary does local collection and the remote probe. Reusing your `~/.ssh/config` means no key handling of our own. |
 | Store | SQLite (`rusqlite`), local only | Zero setup, easy to inspect. |
 | UI | React + TypeScript + Vite | Panels, lists, digest. |
 | Pixel world | **PixiJS 8** with nearest-neighbour scaling at integer zoom | Crisp pixels at any window size. Sprite sheets and animation states, smooth with 30+ creatures. |
-| Art pipeline | Aseprite → sprite sheet JSON | Clean, hand-made pixel art. Hangar's `blobs.js` is the starting reference. |
+| Art pipeline | Aseprite → sprite sheet JSON | Clean, hand-made pixel art. |
 | LLM | Any OpenAI-compatible endpoint; OpenRouter first, with a cheap fast model for per-session summaries (and optionally a stronger one for the daily brief). | No lock-in: endpoint and model are settings. The key lives in the OS keychain. |
 | Packaging | `.dmg` for macOS; AppImage + an AUR package for Arch | Covers both of your machines. |
 
