@@ -60,8 +60,9 @@ pub struct Owned {
     pub live: bool,
     /// What the transcript says, once the agent has written one.
     pub session: Option<Session>,
-    /// What the agent's own hooks last reported while it runs. It wins over the transcript, which lags behind it.
-    pub hook: Option<State>,
+    /// What the agent last reported itself while it runs: its hooks, or else its terminal title. It wins over the
+    /// transcript, which lags behind it.
+    pub signal: Option<State>,
 }
 
 fn now() -> u64 {
@@ -355,23 +356,33 @@ pub fn list(root: &Path, home: &Path) -> Vec<Owned> {
                 }
             }
             let live = is_live(dir);
-            let hook = live.then(|| hook_state(dir)).flatten();
+            let signal = live
+                .then(|| {
+                    reported(&hold::hook_file(dir)).or_else(|| reported(&hold::title_file(dir)))
+                })
+                .flatten();
             let mut session = m
                 .transcript
                 .as_deref()
                 .and_then(|t| read(m, Path::new(t), live));
             // Claude Code fires no hook when the owner interrupts a turn, but writes it to the transcript, so the
             // newer of the two knows the state
-            if let (Some(s), Some((state, at))) = (session.as_mut(), hook) {
+            if let (Some(s), Some((state, at))) = (session.as_mut(), signal) {
                 if at >= s.updated {
                     s.state = state;
+                }
+            }
+            if let Some(s) = session.as_mut() {
+                if live && s.state == State::Wait && s.wait_guessed && terminal_busy(dir) {
+                    s.state = State::Run;
+                    s.waiting_on = None;
                 }
             }
             Owned {
                 meta: m.clone(),
                 live,
                 session,
-                hook: hook.map(|(state, _)| state),
+                signal: signal.map(|(state, _)| state),
             }
         })
         .collect();
@@ -386,16 +397,23 @@ pub fn list(root: &Path, home: &Path) -> Vec<Owned> {
     out
 }
 
-/// The hook's last state and when it came, in Unix seconds.
-fn hook_state(dir: &Path) -> Option<(State, u64)> {
-    let path = hold::hook_file(dir);
-    let state = match std::fs::read_to_string(&path).ok()?.as_str() {
+/// Whether the agent's terminal wrote in the last `BUSY_SECS`: a slow command, not an approval prompt.
+fn terminal_busy(dir: &Path) -> bool {
+    std::fs::metadata(hold::output_file(dir))
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() < BUSY_SECS))
+}
+const BUSY_SECS: u64 = 6;
+
+/// The state the agent last reported in `path` and when it came, in Unix seconds.
+fn reported(path: &Path) -> Option<(State, u64)> {
+    let state = match std::fs::read_to_string(path).ok()?.as_str() {
         "run" => State::Run,
         "wait" => State::Wait,
         "done" => State::Done,
         _ => return None,
     };
-    let at = std::fs::metadata(&path)
+    let at = std::fs::metadata(path)
         .ok()?
         .modified()
         .ok()?
@@ -605,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hook_wins_only_while_it_is_newer_than_the_transcript() {
+    fn what_the_agent_reports_wins_only_while_it_is_newer_than_the_transcript() {
         let root =
             std::env::temp_dir().join(format!("overview-precedence-test-{}", std::process::id()));
         let dir = root.join("a");
@@ -644,6 +662,61 @@ mod tests {
         // Esc fires no hook but writes to the transcript: the transcript knows better now
         at(&transcript, now);
         assert_eq!(state(), Some(State::Done));
+
+        // an agent without hooks reports through its title, which a hook outranks
+        std::fs::remove_file(hold::hook_file(&dir)).unwrap();
+        std::fs::write(hold::title_file(&dir), "run").unwrap();
+        at(&transcript, now - 20);
+        at(&hold::title_file(&dir), now - 10);
+        assert_eq!(state(), Some(State::Run));
+        std::fs::write(hold::hook_file(&dir), "wait").unwrap();
+        assert_eq!(state(), Some(State::Wait));
+
+        std::fs::remove_file(hold::socket(&dir)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_command_that_may_need_approval_runs_while_its_terminal_writes() {
+        let root = std::env::temp_dir().join(format!("overview-busy-test-{}", std::process::id()));
+        // its own id: the socket lives in the runtime folder by id, shared with the other tests that run alongside
+        let dir = root.join("busy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = root.join("t.jsonl");
+        std::fs::write(
+            &transcript,
+            concat!(
+                r#"{"type":"user","cwd":"/w","sessionId":"s1","message":{"role":"user","content":"test it"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"cargo test"}}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut m = meta("claude", LOCAL);
+        m.id = "busy".into();
+        m.transcript = Some(transcript.to_string_lossy().into_owned());
+        save(&dir, &m).unwrap();
+        std::fs::write(hold::socket(&dir), "").unwrap();
+        let ago = |path: &Path, secs: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs))
+                .unwrap()
+        };
+        let state = || owned_state(&list(&root, &root)[0]);
+
+        // the call has had no result for a minute: from the transcript alone it may be an approval prompt
+        ago(&transcript, 60);
+        assert_eq!(state(), Some(State::Wait));
+        // but its terminal is still drawing (a timer, a spinner): it is a slow command
+        std::fs::write(hold::output_file(&dir), "").unwrap();
+        assert_eq!(state(), Some(State::Run));
+        // a still terminal leaves the guess standing
+        ago(&hold::output_file(&dir), 60);
+        assert_eq!(state(), Some(State::Wait));
 
         std::fs::remove_file(hold::socket(&dir)).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
