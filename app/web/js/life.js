@@ -1,4 +1,4 @@
-// Life v10: a small, organised life after Hangar's floor. Every blob belongs to its desk.
+// Life v10: a small, organised life. Every blob belongs to its desk.
 //
 // Real states always win: running, waiting and failed sessions work at their desk; a session quiet for a day dozes
 // beside its dark slab. A finished session's blob is free, and it lives around its own plot:

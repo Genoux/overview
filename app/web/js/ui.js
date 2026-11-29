@@ -1,6 +1,7 @@
 // UI and boot: input, camera follow, the info panel (machine, project), rail (today / projects / tasks), the workspace
 // tabs (map and sessions), the finder (Ctrl+K, new session), settings (machines, summaries), status bar, toast, demo.
-import { G, C, reduce, readSignal, clone, INITIAL, EVENTS, HOSTS, PROJECTS, PSUM, byId, hostOf, fmt, esc, wantsDesk, waiting, hourNow, nightFactor } from './core.js';
+import './panels.js';
+import { G, C, reduce, readSignal, clone, INITIAL, EVENTS, HOSTS, PROJECTS, PSUM, byId, hostOf, fmt, fmtAgo, plural, renderParts, esc, wantsDesk, waiting, hourNow, nightFactor } from './core.js';
 import { gene } from './creatures.js';
 import { buildWorld } from './world.js';
 import { body, simulate, settle, onStateChange, activity, resetLife } from './life.js';
@@ -8,7 +9,7 @@ import { live, loadReal, watch, act, where, meta, refreshNow, onSnapshot, plotOf
 import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, start as startSession } from './workspace.js';
 import { initFinder, openPalette, openAddProject } from './finder.js';
 import { agentIcon } from './agents.js';
-import { taskRow, addField, taskClick, taskSubmit, openTasks, doneTasks } from './tasks.js';
+import { taskRow, addField, taskClick, taskSubmit, openTasks, doneTasks, autoAnalyze, setAutoAnalyze } from './tasks.js';
 import { cv, stage, resize, fit, frameTo, stepZoom, glide, toW, draw, edgeMarkers, placeTip, minimap, mmJump, hitAgent, hitArea, DIAM } from './render.js';
 
 /* ---------------- boot ---------------- */
@@ -18,16 +19,23 @@ const q = new URLSearchParams(location.search); if (q.has('hour')) G.hourOverrid
 await loadReal();
 G.S = clone(INITIAL); G.world = buildWorld(); G.S.forEach(body);
 resize();
-if (window.ResizeObserver) new ResizeObserver(resize).observe(stage); else window.addEventListener('resize', resize);
+// a canvas cleared by a new size is drawn again before the screen shows it, so a resize never flashes an empty map
+const resizeNow = () => { resize(); if (!document.body.classList.contains('view-project')) draw(G.t || 0); };
+if (window.ResizeObserver) new ResizeObserver(resizeNow).observe(stage); else window.addEventListener('resize', resizeNow);
+// how much of the map's left side the rail covers; only the ruler, the framing and the overlays move with it
+const railEl = document.querySelector('.rail');
+const coverMap = () => { const rail = railEl.getBoundingClientRect(), map = stage.getBoundingClientRect(); G.inset = rail.width && rail.top < map.bottom && rail.bottom > map.top ? Math.max(0, Math.round(rail.right - map.left)) : 0; stage.style.setProperty('--map-inset', G.inset + 'px'); };
+coverMap();
+if (window.ResizeObserver) new ResizeObserver(coverMap).observe(railEl);
 fit(true);
-const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 function crumb() { const el = document.getElementById('crumb-n'); if (el) el.textContent = ' · ' + plural(G.S.length, 'agent', 'agents') + ' on ' + plural(HOSTS.length, 'machine', 'machines'); }
 crumb();
 
 /* ---------------- frame loop ---------------- */
 let last = 0, drag = null;
 function frame(now) {
-  if (document.hidden || document.body.classList.contains('view-project')) { last = 0; requestAnimationFrame(frame); return; }
+  // a project's view hides the map, so the world stops there; the clock above both keeps time
+  if (document.hidden || document.body.classList.contains('view-project')) { last = 0; if (!document.hidden) clock(); requestAnimationFrame(frame); return; }
   const t = now / 1000, dt = Math.min(0.1, last ? t - last : 0); last = t; G.t = t;
   G.night = nightFactor(hourNow());
   const e = reduce ? 1 : Math.min(1, dt * 10);
@@ -68,7 +76,7 @@ function endPointer(e) {
   delete pointers[e.pointerId];
   if (pinch) { if (Object.keys(pointers).length < 2) { let best = G.levels[0]; for (const l of G.levels) if (Math.abs(l - G.tgt.z) < Math.abs(best - G.tgt.z)) best = l; G.tgt.z = best; zval(); pinch = null; } drag = null; return; }
   if (!drag) return;
-  if (!drag.moved) { if (drag.agent) { openInfo(null); revealSession(drag.agent); } else if (drag.area) openInfo(drag.area); else clearReveal(); }
+  if (!drag.moved) { if (drag.agent) { openInfo(null); revealSession(drag.agent); } else if (drag.area && drag.area.kind === 'add') openAddProject(drag.area.id); else if (drag.area) openInfo(drag.area); else clearReveal(); }
   drag = null; stage.classList.remove('panning');
 }
 stage.addEventListener('pointerup', endPointer); stage.addEventListener('pointercancel', endPointer);
@@ -108,30 +116,32 @@ function sessionRow(s) {
 const awayFrom = (s) => { const b = G.bodies[s.id], here = b && G.world.roomAt[Math.floor(b.u) + ',' + Math.floor(b.v)]; return b && !wantsDesk(s) && s.state !== 'idle' && here && here.project !== s.plot ? here.project : null; };
 function renderInfo() {
   const a = G.sel.area; if (!a) { if (!infoEl.hidden) { infoEl.hidden = true; infoKey = ''; } return; }
-  let head = '', sub = '', body = '';
+  let head = '', sub = '', parts;
   if (a.kind === 'plot') {
     const room = G.world.offices[a.id], h = room.hood.h, list = G.S.filter((s) => s.plot === a.id), guests = G.S.filter((s) => s.plot !== a.id && awayFrom(s) === a.id);
     head = a.id; sub = h.name + ' · ' + list.length + (list.length > 1 ? ' agents' : ' agent');
     const home = list.find((x) => x.cwd);
     if (home) sub += ' · ' + where(home.root);
-    body = '<div class="info-counts">' + counts(list) + '</div><div class="info-list">' + list.map(sessionRow).join('') + '</div>' +
-      (live && home ? '<div class="info-foot"><button class="sg-btn" type="button" data-reveal="' + home.id + '">show folder</button></div>' : '') +
-      '<div class="info-foot">' + (guests.length ? 'visiting now: ' + guests.map((s) => esc(gene(s.id).name) + ' from ' + s.plot).join(', ') : 'a finished agent naps or plays by its slab; the slab shows its session') + '</div>';
+    parts = ['<div class="info-counts">' + counts(list) + '</div>', '<div class="info-list">' + list.map(sessionRow).join('') + '</div>',
+      live && home ? '<div class="info-foot"><button class="sg-btn" type="button" data-reveal="' + home.id + '">show folder</button></div>' : '',
+      '<div class="info-foot">' + (guests.length ? 'visiting now: ' + guests.map((s) => esc(gene(s.id).name) + ' from ' + s.plot).join(', ') : 'a finished agent naps or plays by its slab; the slab shows its session') + '</div>'];
   } else {
     const isl = G.world.hoods.find((x) => x.h.id === a.id), h = isl.h, list = G.S.filter((s) => hostOf(s).id === h.id), out = list.filter(awayFrom);
-    head = h.name; sub = (h.sub === 'local' ? 'this computer' : 'ssh' + (h.lat ? ' · ' + h.lat : '')) + ' · ' + isl.rooms.length + ' projects · ' + list.length + ' agents';
-    body = '<div class="info-counts">' + counts(list) + '</div><div class="info-list">' + isl.rooms.map((r) => { const ps = G.S.filter((s) => s.plot === r.project); return '<button class="sg-row info-project" type="button" data-plot="' + r.project + '"><span class="sg-row__title">' + esc(r.project) + '</span><span class="sg-row__age">' + ps.map((s) => icon(s.state)).join('') + '</span><span class="sg-row__meta">' + ps.length + (ps.length > 1 ? ' agents' : ' agent') + ' · ' + ps.map((s) => esc(gene(s.id).name)).join(', ') + '</span></button>'; }).join('') + '</div>' +
-      (out.length ? '<div class="info-foot">out visiting: ' + out.map((s) => esc(gene(s.id).name) + ' at ' + awayFrom(s)).join(', ') + '</div>' : '');
+    head = h.name; sub = (h.sub === 'local' ? 'this computer' : 'ssh' + (h.lat ? ' · ' + h.lat : '')) + ' · ' + plural(isl.rooms.length, 'project', 'projects') + ' · ' + plural(list.length, 'agent', 'agents');
+    parts = ['<div class="info-counts">' + counts(list) + '</div>', '<div class="info-list">' + isl.rooms.map((r) => { const ps = G.S.filter((s) => s.plot === r.project); return '<button class="sg-row info-project" type="button" data-plot="' + r.project + '"><span class="sg-row__title">' + esc(r.project) + '</span><span class="sg-row__age">' + ps.map((s) => icon(s.state)).join('') + '</span><span class="sg-row__meta">' + ps.length + (ps.length > 1 ? ' agents' : ' agent') + ' · ' + ps.map((s) => esc(gene(s.id).name)).join(', ') + '</span></button>'; }).join('') + '</div>',
+      isl.empty ? '<div class="info-foot"><button class="sg-btn sg-btn--primary" type="button" data-maddproject="' + esc(h.id) + '">add project</button></div>' : '',
+      out.length ? '<div class="info-foot">out visiting: ' + out.map((s) => esc(gene(s.id).name) + ' at ' + awayFrom(s)).join(', ') + '</div>' : ''];
   }
-  if (infoFolded) body = '';
-  const key = head + sub + body; if (key === infoKey) return; infoKey = key;
+  const all = ['<div class="info-head"><div><div class="info-title">' + esc(head) + '</div><div class="info-sub">' + esc(sub) + '</div></div><button class="sg-icon-btn" type="button" aria-expanded="' + !infoFolded + '" aria-label="' + (infoFolded ? 'Expand' : 'Collapse') + '">' + '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="' + (infoFolded ? 'M3 4.5 6 7.5 9 4.5' : 'M3 7.5 6 4.5 9 7.5') + '" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button></div>', ...(infoFolded ? [] : parts)];
+  const key = all.join(''); if (key === infoKey) return; infoKey = key;
   const scrolled = infoEl.scrollTop;   // the list redraws as ages tick: the owner's place in it must not jump back to the top
-  infoEl.innerHTML = '<div class="info-head"><div><div class="info-title">' + esc(head) + '</div><div class="info-sub">' + esc(sub) + '</div></div><button class="sg-icon-btn" type="button" aria-expanded="' + !infoFolded + '" aria-label="' + (infoFolded ? 'Expand' : 'Collapse') + '">' + '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="' + (infoFolded ? 'M3 4.5 6 7.5 9 4.5' : 'M3 7.5 6 4.5 9 7.5') + '" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button></div>' + body;
+  renderParts(infoEl, all);
   infoEl.hidden = false; infoEl.scrollTop = scrolled;
 }
 infoEl.addEventListener('click', (e) => {
   if (e.target.closest('.sg-icon-btn')) { infoFolded = !infoFolded; infoKey = ''; renderInfo(); return; }
   const rv = e.target.closest('[data-reveal]'); if (rv) { revealFolder(rv.getAttribute('data-reveal')); return; }
+  const ap = e.target.closest('[data-maddproject]'); if (ap) { openAddProject(ap.dataset.maddproject); return; }
   // a session here works like clicking its blob: the map flies to it and the side panel opens its row; this panel stays open
   const loc = e.target.closest('[data-loc]'); if (loc) { const id = loc.getAttribute('data-loc'); revealSession(id); locate(id); return; }
   const pl = e.target.closest('[data-plot]'); if (pl) { const r = G.world.offices[pl.getAttribute('data-plot')]; openInfo({ kind: 'plot', id: r.project }); frameTo([{ u0: r.u0, v0: r.v0, u1: r.u0 + r.w, v1: r.v0 + r.d }]); zval(); }
@@ -230,7 +240,7 @@ function renderNow() {
 // sessions run (see tasks.js); in a plain browser the sample tasks stand in.
 const SAMPLE = [
   { id: 's1', title: 'Write the gramly release notes', project: 'gramly', priority: 'high', by_ai: true, at: Date.now() - 47 * 60000 },
-  { id: 's2', title: 'Reply to Max about the Hangar shell', project: 'hangar-roadmap', priority: 'normal', at: Date.now() - 94 * 60000 },
+  { id: 's2', title: 'Reply to Max about the app shell', project: 'notes-app', priority: 'normal', at: Date.now() - 94 * 60000 },
   { id: 's3', title: 'Renew the home-server TLS certificate', project: null, priority: 'critical', at: Date.now() - 141 * 60000 },
 ];
 if (!live) meta.tasks = SAMPLE;
@@ -251,7 +261,7 @@ function renderTasks() {
   document.getElementById('tcount').textContent = open.length || '';
   const name = (pid) => { const p = meta.projects.find((x) => x.id === pid); return p ? p.name : pid || ''; };
   const groups = [...new Set(open.map((t) => t.project || ''))];
-  let h = '<div class="tasks-head"><h2>' + (open.length ? plural(open.length, 'task', 'tasks') + ' to do' : 'Nothing to do') + '</h2><p class="by">' + (live && !(meta.llm && meta.llm.has_key) ? 'Add an OpenRouter key in Settings, then ✦ analyze in a project lists what your agents leave you.' : '✦ analyze in a project adds what its sessions leave you; send a task to an agent and it checks it off when done.') + '</p>' + addField('', 'Add a task · #project · ! high · !! critical') + '</div>';
+  let h = '<div class="tasks-head"><h2>' + (open.length ? plural(open.length, 'task', 'tasks') + ' to do' : 'Nothing to do') + '</h2><p class="by">Your own notes for later. What your agents did is in each project’s journey.</p>' + addField('', 'Add a task · #project · ! high · !! critical') + '</div>';
   for (const g of groups) {
     const mine = open.filter((t) => (t.project || '') === g), p = meta.projects.find((x) => x.id === g);
     h += '<section class="tk-group"><header class="tk-group__head"' + (p ? ' data-tproject="' + p.id + '" title="Open ' + esc(p.name) + '"' : '') + '><b>' + esc(g ? name(g) : 'no project') + '</b>' + (p && p.machine !== 'local' ? '<span>' + esc(p.machine) + '</span>' : '') + '<i>' + mine.length + '</i></header><div class="tk-list">' + mine.map(taskRow).join('') + '</div></section>';
@@ -277,7 +287,9 @@ pTasks.addEventListener('click', async (e) => {
 // Today: what needs you, where each project stands, what is running, what finished, and what is stale
 let openId = (location.hash.match(/open=(\w+)/) || [])[1] || null; const CLOSED = [];   // #open=<id> opens one item (for screenshots)
 const inApp = (s) => (s.run ? 'running' : 'ended');
-const ARROW = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 8 8 4M4.5 4H8v3.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
+// a quarter unit left of centre, as the head carries the arrow's weight, and a unit above it: centred, it read as
+// sitting low in its button in the app's web view (the owner's eye, 2026-11-24)
+const ARROW = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.25 7.75 8.25 2.75M4.25 2.75h4v4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 // the one way to get to a session, the same everywhere: bring its window to the front, or resume it when no app has it open
 function goBtn(s) { const tip = s.run ? 'Open its terminal' : 'Open it (ended: resume it from its tab)'; return '<button class="sg-icon-btn sg-icon-btn--bordered sg-row__reveal" type="button" data-go="' + s.id + '" title="' + tip + '" aria-label="' + tip + '">' + ARROW + '</button>'; }
 async function go(id) {
@@ -288,7 +300,7 @@ async function go(id) {
 // the opened session: where it runs, where its files are (a link), what is done and left; closing is a quiet link
 function detail(s) {
   const r = s.run;
-  return '<div class="sg-row__details"><div class="sg-detail"><span class="sg-detail__label">runs</span><span>' + esc(s.agent || 'agent') + ' · ' + (r ? 'running in the background' : 'ended · last active ' + fmt(s.since) + ' ago') + '</span></div>' +
+  return '<div class="sg-row__details"><div class="sg-detail"><span class="sg-detail__label">runs</span><span>' + esc(s.agent || 'agent') + ' · ' + (r ? 'running in the background' : 'ended · last active ' + fmtAgo(s.since)) + '</span></div>' +
     '<div class="sg-detail"><span class="sg-detail__label">where</span><span>' + whereLine(s) + '</span></div>' +
     (s.sum ? '<div class="sg-detail"><span class="sg-detail__label">done</span><span>' + esc(s.sum.done) + '</span></div>' + (s.sum.left ? '<div class="sg-detail"><span class="sg-detail__label">left</span><span>' + esc(s.sum.left) + '</span></div>' : '') : '') +
     '<div class="sg-detail"><span class="sg-detail__label"></span><span class="detail-actions"><button class="sg-link" type="button" data-go="' + s.id + '">open</button><button class="sg-link" type="button" data-taskfrom="' + s.id + '">add a task</button>' + (s.state === 'run' && r ? '' : '<button class="sg-link sg-link--subtle" type="button" data-close="' + s.id + '">' + (r ? 'end session' : 'remove from Overview') + '</button>') + '</span></div></div>';
@@ -520,7 +532,7 @@ function select(id, fromMap) {
   G.selId = id || null; renderNow();
   if (id && fromMap && tab === 'now') { const el = pNow.querySelector('[data-id="' + id + '"]'); if (el && window.matchMedia('(min-width: 861px)').matches) el.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' }); }
 }
-async function revealFolder(id) { const s = byId(id); const r = await act('reveal', id); toast(r.ok ? 'Showing ' + where(s.cwd) : 'Could not open the folder: ' + r.error); }
+async function revealFolder(id) { const s = byId(id); const r = await act('project_reveal', null, { id: s.project }); toast(r.ok ? 'Showing ' + where(s.cwd) : 'Could not open the folder: ' + r.error); }
 async function archiveSession(id) {
   const s = byId(id); const r = await act('close', id);
   if (!r.ok) { toast('Could not archive: ' + r.error); return; }
@@ -552,58 +564,102 @@ function machines() {
 }
 const CONNECTION_DOT = { connected: ' sg-dot--done', offline: ' sg-dot--err', connecting: ' sg-dot--pulse' };
 const STATUS_WORD = { connected: 'connected', connecting: 'connecting…', offline: 'offline' };
-function renderSettings() {
+const SET_ICON = {
+  machines: SERVER,
+  ai: '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5 7.1 4.9 10.5 6 7.1 7.1 6 10.5 4.9 7.1 1.5 6 4.9 4.9Z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>',
+  about: '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M6 5.5v3M6 3.6v.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>',
+};
+const SET_SECTIONS = { machines: 'Machines', ai: 'AI', about: 'About' };
+let setSection = 'machines';
+/** One settings row: what it is and why on the left, its control on the right. */
+const setRow = (label, hint, control) => '<div class="set-row"><div class="set-row__text"><span class="set-row__label">' + label + '</span>' + (hint ? '<span class="set-row__hint">' + hint + '</span>' : '') + '</div><div class="set-row__control">' + control + '</div></div>';
+const setCard = (title, hint, body, tag = 'section', attrs = '') => '<' + tag + ' class="set-card"' + attrs + '>' + (title ? '<header class="set-card__head"><h3>' + title + '</h3>' + (hint ? '<p>' + hint + '</p>' : '') + '</header>' : '') + body + '</' + tag + '>';
+function machinesSection() {
   const local = G.S.filter((x) => hostOf(x).id === (HOSTS[0] && HOSTS[0].id)).length;
-  let h = '<div class="set-in"><header class="set-h"><h2>Settings</h2><button class="sg-tag sg-tag--button" type="button" data-sclose="1" aria-label="Close settings">Esc</button></header>';
-  h += '<section class="set-s"><h3>machines</h3><p class="sg-lead">Your other computers, reached over your own ssh (your config, your keys). Projects can live on them; their terminals and agents run over ssh from here. Nothing is installed there.</p><div class="mlist">';
-  h += '<div class="mrow"><i class="sg-dot sg-dot--done" aria-hidden="true"></i><div class="mt"><b>This computer</b><span>' + esc((HOSTS[0] && HOSTS[0].name) || 'this computer') + ' · ' + (live ? meta.projects.filter((p) => p.machine === 'local').length : local) + ' projects</span></div></div>';
+  let rows = '<div class="mrow"><i class="sg-dot sg-dot--done" aria-hidden="true"></i><div class="mt"><b>This computer</b><span>' + esc((HOSTS[0] && HOSTS[0].name) || 'this computer') + ' · ' + plural(live ? meta.projects.filter((p) => p.machine === 'local').length : local, 'project', 'projects') + '</span></div></div>';
   for (const m of machines()) {
     const sub = [m.alias !== m.name ? esc(m.alias) : '', STATUS_WORD[m.status] || esc(m.status), m.status === 'connected' && m.latency_ms ? m.latency_ms + ' ms' : '', m.status === 'connected' ? m.sessions + (m.sessions === 1 ? ' project' : ' projects') : ''].filter(Boolean).join(' · ');
-    h += '<div class="mrow"><i class="sg-dot' + (CONNECTION_DOT[m.status] || '') + '" aria-hidden="true"></i><div class="mt">' +
+    rows += '<div class="mrow' + (m.alias === justAdded ? ' is-new' : '') + '"><i class="sg-dot' + (CONNECTION_DOT[m.status] || '') + '" aria-hidden="true"></i><div class="mt">' +
       (renaming === m.alias ? '<form data-mrenameform="' + esc(m.alias) + '"><input class="sg-input sg-input--edit" value="' + esc(m.name) + '" aria-label="Name for ' + esc(m.alias) + '" maxlength="40"></form>' : '<b>' + esc(m.name) + '</b>') +
       '<span>' + sub + '</span>' + (m.error && m.status !== 'connected' ? '<span class="merr">' + esc(m.error) + '</span>' : '') + '</div>' +
-      '<div class="mact"><button class="sg-btn" type="button" data-mrename="' + esc(m.alias) + '">' + (renaming === m.alias ? 'save' : 'rename') + '</button><button class="sg-btn" type="button" data-mremove="' + esc(m.alias) + '">remove</button></div></div>';
+      '<div class="mact">' + (m.status === 'connected' && !m.sessions ? '<button class="sg-btn sg-btn--primary" type="button" data-maddproject="' + esc(m.alias) + '">add project</button>' : '') + '<button class="sg-btn" type="button" data-mrename="' + esc(m.alias) + '">' + (renaming === m.alias ? 'save' : 'rename') + '</button><button class="sg-btn" type="button" data-mremove="' + esc(m.alias) + '">remove</button></div></div>';
   }
-  h += '</div><button class="sg-btn sg-btn--lg" type="button" data-madd="1">Add a machine</button></section>';
-  const l = meta.llm || {};
-  h += '<section class="set-s"><h3>summaries and tasks</h3><p class="sg-lead">A model reads the end of each agent session, after anything that looks secret is removed, and writes what was done, what is left, what it needs from you, and the tasks it leaves you. Any OpenAI-compatible endpoint works; OpenRouter by default. The key goes to your keychain, never to a file.</p>' +
-    '<div class="sg-kv"><span class="sg-kv__label">state</span><span class="sg-kv__value">' + (!live ? 'sample data' : !l.has_key ? '<span class="sg-tone-wait">no key yet</span>' : l.error ? '<span class="sg-tone-err">' + esc(l.error) + '</span>' : l.pending ? 'summarizing ' + l.pending : 'up to date') + '</span></div>' +
-    (!live || (l.has_key && !keyEdit)
-      ? '<form class="llm-form" data-llm="1"><div class="sg-kv"><span class="sg-kv__label">key</span><span class="sg-kv__value">in your keychain · <button class="sg-link sg-link--underlined" type="button" data-llmkey="1">replace</button></span></div>' +
-        '<label>model<input class="sg-input" name="model" value="' + esc(l.model || 'openai/gpt-oss-120b') + '" spellcheck="false" placeholder="openai/gpt-oss-120b"></label>' +
-        '<details class="llm-more"><summary>endpoint</summary><label><input class="sg-input" name="base_url" value="' + esc(l.base_url || 'https://openrouter.ai/api/v1') + '" spellcheck="false" aria-label="endpoint"></label></details>' +
-        '<div class="row"><button class="sg-btn sg-btn--primary" type="submit">save</button><button class="sg-btn" type="button" data-llmtest="1">test</button><span class="llm-note" id="llm-note"></span></div></form>'
-      : '<form class="llm-form" data-llm="1"><input type="hidden" name="model" value="' + esc(l.model || 'openai/gpt-oss-120b') + '"><input type="hidden" name="base_url" value="' + esc(l.base_url || 'https://openrouter.ai/api/v1') + '">' +
-        '<label>OpenRouter API key<input class="sg-input" name="key" type="password" autocomplete="off" placeholder="sk-or-…" required></label>' +
-        '<div class="row"><button class="sg-btn sg-btn--primary" type="submit">connect</button>' + (l.has_key ? '<button class="sg-btn" type="button" data-llmkey="0">cancel</button>' : '') + '<span class="llm-note" id="llm-note"></span></div></form>') + '</section>';
-  h += '<section class="set-s"><h3>about</h3><div class="sg-kv"><span class="sg-kv__label">version</span><span class="sg-kv__value">Overview ' + esc(meta.version || 'unknown') + '</span><span class="sg-kv__label">runs</span><span class="sg-kv__value">terminals, Claude Code, Codex, Gemini CLI and opencode, on this computer and over ssh, kept alive in the background</span></div></section></div>';
+  return setCard('Machines', 'Computers Overview reaches over your ssh.',
+    '<div class="mlist">' + rows + '</div><footer class="set-card__foot"><button class="sg-btn" type="button" data-madd="1">Add a machine</button></footer>');
+}
+function aiSection() {
+  const l = meta.llm || {}, model = esc(l.model || 'openai/gpt-oss-120b'), base = esc(l.base_url || 'https://openrouter.ai/api/v1');
+  const state = !live ? 'sample data' : !l.has_key ? '<span class="sg-tone-wait">no key yet</span>' : l.error ? '<span class="sg-tone-err">' + esc(l.error) + '</span>' : l.pending ? 'summarizing ' + l.pending : '<span class="sg-tone-done">connected</span>';
+  const withKey = !live || (l.has_key && !keyEdit);
+  const connection = withKey
+    ? setRow('Status', '', state) +
+      setRow('API key', 'Stored in your keychain.', '<span class="set-value">in your keychain</span><button class="sg-btn" type="button" data-llmkey="1">replace</button>') +
+      setRow('Model', '', '<input class="sg-input" name="model" value="' + model + '" spellcheck="false" placeholder="openai/gpt-oss-120b" aria-label="Model">') +
+      setRow('Endpoint', '', '<input class="sg-input" name="base_url" value="' + base + '" spellcheck="false" aria-label="Endpoint">') +
+      '<footer class="set-card__foot"><span class="llm-note" id="llm-note"></span><button class="sg-btn" type="button" data-llmtest="1">test</button><button class="sg-btn sg-btn--primary" type="submit">save</button></footer>'
+    : '<input type="hidden" name="model" value="' + model + '"><input type="hidden" name="base_url" value="' + base + '">' +
+      setRow('Status', '', state) +
+      setRow('OpenRouter API key', 'Stored in your keychain.', '<input class="sg-input" name="key" type="password" autocomplete="off" placeholder="sk-or-…" required aria-label="OpenRouter API key">') +
+      '<footer class="set-card__foot"><span class="llm-note" id="llm-note"></span>' + (l.has_key ? '<button class="sg-btn" type="button" data-llmkey="0">cancel</button>' : '') + '<button class="sg-btn sg-btn--primary" type="submit">connect</button></footer>';
+  const on = autoAnalyze();
+  return setCard('Model', 'Summarizes projects and writes their journey.', connection, 'form', ' data-llm="1"') +
+    setCard('Journey', '', setRow('Update automatically', 'When an agent finishes or needs you.',
+      '<button class="set-switch" type="button" role="switch" aria-checked="' + on + '" aria-label="Update the journey automatically" data-autoanalyze="1"><span class="sg-switch" aria-hidden="true"></span></button>'));
+}
+function aboutSection() {
+  return setCard('', '', setRow('Version', '', '<span class="set-value">Overview ' + esc(meta.version || 'unknown') + '</span>') +
+    setRow('Agents', '', '<span class="set-value">Claude Code, Codex, Gemini CLI, opencode</span>'));
+}
+function renderSettings() {
+  const body = { machines: machinesSection, ai: aiSection, about: aboutSection }[setSection]();
+  let h = '<div class="set-page"><nav class="set-nav" aria-label="Settings sections"><h2>Settings</h2>' +
+    Object.entries(SET_SECTIONS).map(([key, label]) => '<button type="button" class="set-nav__item' + (key === setSection ? ' is-on' : '') + '" data-setnav="' + key + '"' + (key === setSection ? ' aria-current="page"' : '') + '>' + SET_ICON[key] + '<span>' + label + '</span></button>').join('') +
+    '</nav><div class="set-main"><header class="set-h"><h2>' + SET_SECTIONS[setSection] + '</h2><button class="sg-tag sg-tag--button" type="button" data-sclose="1" aria-label="Close settings">Esc</button></header>' + body + '</div></div>';
   if (addOpen) {
     const hosts = sshHosts || [];
-    h += '<div class="sg-backdrop" data-dclose="1"></div><div class="sg-dialog" role="dialog" aria-label="Add a machine"><header class="set-h"><h3>Add a machine</h3><button class="sg-tag sg-tag--button" type="button" data-dclose="1" aria-label="Close">Esc</button></header>' +
-      '<p class="sg-lead">A workstation, a server, a box at home: Overview reaches it over your ssh and runs terminals and agents in its folders. It checks the connection before adding it.</p>' +
-      '<h4 class="sg-dialog__title">from your ssh config</h4><div class="hlist">' + (sshHosts === null ? '<div class="hrow"><span>reading ~/.ssh/config…</span></div>' : hosts.length ? hosts.map((x) => '<div class="hrow">' + SERVER + '<b>' + esc(x[0]) + '</b><span>' + esc(x[1]) + '</span>' + (x[2] ? '<em class="added">' + OKI + 'added</em>' : '<button class="sg-btn" type="button" data-hadd="' + esc(x[0]) + '">add</button>') + '</div>').join('') : '<div class="hrow"><span>No hosts in ~/.ssh/config.</span></div>') + '</div>' +
-      '<h4 class="sg-dialog__title">or type how ssh reaches it</h4><form class="add" data-maddform="1"><input class="sg-input" id="maddi" type="text" placeholder="user@host" aria-label="ssh destination" autocomplete="off" spellcheck="false"><button class="sg-btn sg-btn--lg" type="submit">add</button></form></div>';
+    h += '<div class="sg-backdrop" data-dclose="1"></div><div class="sg-dialog sg-dialog--center" role="dialog" aria-label="Add a machine"><header class="set-h"><h3>Add a machine</h3><button class="sg-tag sg-tag--button" type="button" data-dclose="1" aria-label="Close">Esc</button></header>' +
+      '<p class="sg-lead">Connects over ssh. Nothing is installed there.</p>' +
+      '<h4 class="sg-dialog__title">from your ssh config</h4><div class="hlist">' + (sshHosts === null ? '<div class="hrow"><span>reading ~/.ssh/config…</span></div>' : hosts.length ? hosts.map((x) => '<div class="hrow">' + SERVER + '<b>' + esc(x[0]) + '</b><span>' + esc(x[1]) + '</span>' + addControl(x[0], x[2]) + addError(x[0]) + '</div>').join('') : '<div class="hrow"><span>No hosts in ~/.ssh/config.</span></div>') + '</div>' +
+      '<h4 class="sg-dialog__title">or enter user@host</h4><form class="add" data-maddform="1"><input class="sg-input" id="maddi" type="text" placeholder="user@host" aria-label="ssh destination" autocomplete="off" spellcheck="false" value="' + esc(typedHost) + '"' + (adding.get(typedHost) === 'busy' ? ' disabled' : '') + '>' +
+      (adding.get(typedHost) === 'busy' ? '<span class="hbusy"><span class="spinner" aria-hidden="true"></span>connecting…</span>' : '<button class="sg-btn sg-btn--lg" type="submit">add</button>') + '</form>' +
+      (adding.get(typedHost) === 'added' ? '<p class="hnote hnote--ok">' + OKI + esc(typedHost) + ' added</p>' : addError(typedHost)) + '</div>';
   }
   setEl.innerHTML = h;
   const ri = setEl.querySelector('.sg-input--edit'); if (ri) { ri.focus(); ri.select(); }
 }
 async function openSettings() { setEl.hidden = false; renderSettings(); setEl.querySelector('[data-sclose]').focus(); }
-function closeSettings() { setEl.hidden = true; addOpen = false; renaming = null; keyEdit = false; document.getElementById('settings-btn').focus(); }
+function closeSettings() { setEl.hidden = true; addOpen = false; adding.clear(); typedHost = ''; renaming = null; keyEdit = false; document.getElementById('settings-btn').focus(); }
 async function loadHosts() { sshHosts = null; renderSettings(); if (!live) { sshHosts = [['workstation', 'john@192.168.86.23', true], ['192.168.86.34', 'ubuntu@192.168.86.34', false]]; renderSettings(); return; } const r = await act('ssh_hosts'); sshHosts = r.ok ? r.value : []; renderSettings(); }
+// what adding each machine is doing, shown on its own row: 'busy' while ssh is tried, 'added', or the error it ended on
+const adding = new Map(); let typedHost = '', justAdded = null;
+const addControl = (alias, added) => added || adding.get(alias) === 'added' ? '<em class="added">' + OKI + 'added</em>'
+  : adding.get(alias) === 'busy' ? '<span class="hbusy"><span class="spinner" aria-hidden="true"></span>connecting…</span>'
+  : '<button class="sg-btn" type="button" data-hadd="' + esc(alias) + '">' + (adding.has(alias) ? 'retry' : 'add') + '</button>';
+// the row already names the machine, so the error drops the app's "could not reach <alias>:" and keeps ssh's reason
+const addError = (alias) => {
+  const state = alias && adding.get(alias); if (!state || state === 'busy' || state === 'added') return '';
+  return '<div class="herr" role="alert"><b>Couldn’t connect</b><span>' + esc(String(state).replace(/^could not reach [^:]+:\s*/i, '')) + '</span></div>';
+};
 async function addMachine(alias) {
   if (!live) { toast('Prototype: would add ' + alias); return; }
-  toast('Connecting to ' + alias + '…');
+  adding.set(alias, 'busy'); renderSettings();
   const r = await act('machine_add', null, { alias });
-  if (!r.ok) { toast(r.error); return; }
-  toast('Added ' + alias + ' · ' + (r.value.latency_ms ? r.value.latency_ms + ' ms' : 'connected')); await loadHosts(); await refreshNow(); if (!setEl.hidden) renderSettings();
+  if (!r.ok) { adding.set(alias, r.error); renderSettings(); return; }
+  // done: the dialog goes away and the new machine lights up where it landed in the list
+  addOpen = false; adding.clear(); typedHost = ''; justAdded = r.value.alias || alias; setTimeout(() => { justAdded = null; }, 2400);
+  await refreshNow(G, null, rebuild); if (!setEl.hidden) renderSettings();
+  toast('Added ' + (r.value.name || alias) + (r.value.latency_ms ? ' · ' + r.value.latency_ms + ' ms' : ''));
 }
 /** Settings opened on "add a machine" (from the finder or the add-project dialog). */
-function openAddMachine() { openSettings(); addOpen = true; loadHosts(); }
+function openAddMachine() { setSection = 'machines'; openSettings(); addOpen = true; loadHosts(); }
 document.getElementById('settings-btn').addEventListener('click', () => (setEl.hidden ? openSettings() : closeSettings()));
 setEl.addEventListener('click', async (e) => {
   if (e.target.closest('[data-sclose]')) { closeSettings(); return; }
-  if (e.target.closest('[data-dclose]')) { addOpen = false; renderSettings(); return; }
+  const nav = e.target.closest('[data-setnav]'); if (nav) { setSection = nav.dataset.setnav; renaming = null; keyEdit = false; renderSettings(); return; }
+  const sw = e.target.closest('[data-autoanalyze]'); if (sw) { setAutoAnalyze(sw.getAttribute('aria-checked') !== 'true'); renderSettings(); return; }
+  if (e.target.closest('[data-dclose]')) { addOpen = false; adding.clear(); typedHost = ''; renderSettings(); return; }
   if (e.target.closest('[data-madd]')) { addOpen = true; loadHosts(); return; }
+  const ap = e.target.closest('[data-maddproject]'); if (ap) { closeSettings(); openAddProject(ap.dataset.maddproject); return; }
   const lk = e.target.closest('[data-llmkey]'); if (lk) { keyEdit = lk.dataset.llmkey === '1'; renderSettings(); if (keyEdit) setEl.querySelector('[name="key"]').focus(); return; }
   if (e.target.closest('[data-llmtest]')) { const note = document.getElementById('llm-note'); note.innerHTML = '<span class="spinner"></span> testing…'; const r = await act('llm_test'); note.innerHTML = r.ok ? '<span class="sg-tone-done">it answers</span>' : '<span class="sg-tone-err">' + esc(r.error) + '</span>'; return; }
   const ha = e.target.closest('[data-hadd]'); if (ha) { addMachine(ha.getAttribute('data-hadd')); return; }
@@ -615,10 +671,11 @@ setEl.addEventListener('click', async (e) => {
     const r = await act('machine_remove', null, { alias: a }); toast(r.ok ? 'Removed ' + a + '. Nothing changed on it.' : r.error); if (r.ok) await refreshNow(G, null, rebuild); renderSettings();
   }
 });
+setEl.addEventListener('input', (e) => { if (e.target.id === 'maddi') { typedHost = e.target.value.trim(); } });
 setEl.addEventListener('submit', async (e) => {
   e.preventDefault();
   const rf = e.target.closest('[data-mrenameform]'); if (rf) { const a = rf.getAttribute('data-mrenameform'), v = rf.querySelector('input').value.trim(); renaming = null; if (live && v) { const r = await act('machine_rename', null, { alias: a, name: v }); if (!r.ok) toast(r.error); await refreshNow(G, null, rebuild); } renderSettings(); return; }
-  if (e.target.closest('[data-maddform]')) { const v = document.getElementById('maddi').value.trim(); if (v) addMachine(v); }
+  if (e.target.closest('[data-maddform]')) { const v = document.getElementById('maddi').value.trim(); if (v) { typedHost = v; addMachine(v); } }
   const lf = e.target.closest('[data-llm]'); if (lf) {
     const f = new FormData(lf), note = document.getElementById('llm-note'), withKey = !!f.get('key');
     note.innerHTML = '<span class="spinner"></span> ' + (withKey ? 'checking the key…' : 'saving…');

@@ -16,7 +16,7 @@ export const RULES = [
   ['budget', 'at most ' + BUDGET + ' points of decoration (accessory + wide eyes), so no blob is busy'],
   ['fit', 'Gemini has its own ears: no cap or horns; caps sit only on Codex\'s flat top; small blobs wear nothing wider than a tuft or a leaf, and keep their eyes close or normal'],
   ['unique', 'no two blobs in one world look the same: a newcomer that would copy someone changes its accessory, then its grey, then its build, then its eye spacing'],
-  ['face', 'two small eyes and no mouth, as Hangar draws them; expressions change only the eyes'],
+  ['face', 'two small eyes and no mouth; expressions change only the eyes'],
   ['gel', 'one smooth gel body lit from the top left: no painted patterns, so every blob shades the same way'],
   ['name', 'two soft syllables, no repeated syllable, no real word, unique in the world']
 ];
@@ -133,7 +133,7 @@ function scaled(base, ws, hs) {
 }
 
 export const TOP = 5; // headroom for accessories
-/* ---------- the gel body, after Hangar (inputs/floor/blobs.js) ----------
+/* ---------- the gel body ----------
    No black outline: the edge is a darker tone of the body itself (darker on the shaded side), lit from the top left, with
    a soft shadow side, a bounce of light near the floor, a three-pixel glint and blended pixels in the outline's corners.
    The lit right edge catches a little of the slab's colour while the blob works. */
@@ -141,7 +141,7 @@ const T_OUT = 1, T_SH = 2, T_BASE = 3, T_HL = 4, T_SPEC = 5, T_BNC = 6, T_LOUT =
 const FORM = { claude: { p: 2, cy: 0.58, ry: 0.46, ey: 0.5 }, codex: { p: 3.2, cy: 0.5, ry: 0.5, ey: 0.42 }, gemini: { p: 2.4, cy: 0.58, ry: 0.44, ey: 0.5 } };
 const hx = (c) => { if (c[0] !== '#') return (c.match(/[\d.]+/g) || [0, 0, 0]).slice(0, 3).map(Number); const n = parseInt(c.slice(1, 7), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
 const mix = (a, b, t) => { const A = hx(a), B = hx(b); return 'rgb(' + A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(',') + ')'; };
-// body tones for a coat: how far each tone sits between the ground and the light (Hangar's dark-theme mix), scaled by the coat
+// body tones for a coat: how far each tone sits between the ground and the light, scaled by the coat
 const COAT_K = { pale: 1, light: 0.94, mid: 0.88, dusk: 0.8, deep: 0.73, dim: 0.64 };
 export function tones(coatName, tint) {
   const bg = C.ground, fg = C.fg, k = COAT_K[coatName] || 1, m = (f) => mix(bg, fg, f * k);
@@ -210,7 +210,7 @@ export function sprite(s, face, asleep, flat, tint) {
     else if (g.acc === 'leaf') { px(ax, ay, D); px(ax, ay - 1, D); px(ax + 1, ay - 2, M); px(ax + 2, ay - 2, L); px(ax + 1, ay - 3, L); px(ax + 2, ay - 3, M); }
     else if (g.acc === 'tuft') { px(ax - 1, ay, D); px(ax, ay - 1, M); px(ax + 1, ay, D); px(ax + 1, ay - 2, L); px(ax - 1, ay - 2, M); }
   }
-  // eyes: two small vertical marks, Hangar's set of expressions; no mouth
+  // eyes: two small vertical marks; no mouth
   const F = FORM[s.agent] || FORM.claude, ey = Math.round(sh.H * (flat ? 0.42 : F.ey)) + oy, cx = Math.round(sh.W / 2) + ox, look = face === 'focus' ? 1 : 0;
   const sp = g.gap === 'close' ? 3 : g.gap === 'wide' ? 5 : 4, lx = cx - sp + look, rx = cx + sp - 1 + look, E = T.eye, mode = face === 'open' ? (g.eyes === 'wide' ? 'big' : g.eyes === 'sleepy' ? 'half' : 'open') : face;
   const stamp = (map, x, y) => { for (let r = 0; r < map.length; r++) for (let q = 0; q < map[r].length; q++) if (map[r][q] === 'X') fx(x + q, y + r, E); };

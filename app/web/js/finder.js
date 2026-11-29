@@ -3,6 +3,7 @@
 // "/" goes back up, and "Add project" (Ctrl+Enter) adds the folder you are in and opens a terminal there.
 import { live, meta, act, where } from './source.js';
 import { agentIcon, agentName } from './agents.js';
+import { openMenu, MENU_ICON } from './menu.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -89,19 +90,34 @@ const shown = (path) => (ap.machine === 'local' ? where(path) : path);
 export function openAddProject(machine) {
   closePalette();
   ap = Object.assign(ap, { machine: machine || ap.machine || 'local', sel: 0 });
-  const machines = [{ alias: 'local', name: 'This computer' }, ...meta.machines];
-  if (!machines.some((m) => m.alias === ap.machine)) ap.machine = 'local';
-  $('ap-machine').innerHTML = machines.map((m) => '<option value="' + esc(m.alias) + '">' + esc(m.name) + (m.status === 'offline' ? ' (offline)' : '') + '</option>').join('') + '<option value="+add">Add a machine…</option>';
-  $('ap-machine').value = ap.machine;
+  if (!machineList().some((m) => m.alias === ap.machine)) ap.machine = 'local';
+  showMachine();
   $('addproj').hidden = false; $('ap-q').value = '~/'; renderAddProject(); $('ap-q').focus();
 }
 export const closeAddProject = () => { $('addproj').hidden = true; };
+const machineList = () => [{ alias: 'local', name: 'This computer' }, ...meta.machines];
+const CHEVRON = '<svg class="sg-icon pick__chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
+function showMachine() { const m = machineList().find((x) => x.alias === ap.machine); $('ap-machine').innerHTML = '<span>' + esc(m ? m.name : ap.machine) + '</span>' + CHEVRON; }
+function pickMachine(alias) { ap.machine = alias; ap.listing = null; showMachine(); $('ap-q').value = '~/'; renderAddProject(); $('ap-q').focus(); }
+function machineMenu() {
+  openMenu($('ap-machine'), [
+    ...machineList().map((m) => ({ label: m.name + (m.status === 'offline' ? ' · offline' : ''), icon: m.alias === ap.machine ? MENU_ICON.read : MENU_ICON.none, run: () => pickMachine(m.alias) })),
+    '-',
+    { label: 'Add a machine…', icon: MENU_ICON.agent, run: () => { closeAddProject(); hooks.addMachine(); } },
+  ]);
+}
 
 async function renderAddProject() {
   const [dir, q] = splitPath($('ap-q').value), req = ++ap.req;
   const list = $('ap-list'), add = $('ap-add');
   // the crumbs say where you are; each one is a way back up
-  const crumbs = (path) => { const parts = shown(path).split('/'); return parts.map((part, i) => '<button type="button" class="crumb" data-jump="' + esc(parts.slice(0, i + 1).join('/') || '/') + '">' + esc(part || '/') + '</button>').join('<span class="crumb__sep">/</span>'); };
+  // the root is its own crumb ("/"), so no separator follows it: "/ DATA / AppData", not "/ / DATA / AppData"
+  const crumbs = (path) => {
+    const text = shown(path), root = text.startsWith('/') ? '/' : '', names = text.split('/').filter(Boolean);
+    const steps = names.map((name, i) => ({ name, path: root + names.slice(0, i + 1).join('/') }));
+    const crumb = (c) => '<button type="button" class="crumb" data-jump="' + esc(c.path) + '">' + esc(c.name) + '</button>';
+    return (root ? crumb({ name: '/', path: '/' }) : '') + steps.map(crumb).join('<span class="crumb__sep">/</span>');
+  };
   if (!ap.listing || ap.listing.dir !== dir) {
     list.innerHTML = '<li class="dirlist__state">' + SPIN + '<span>Reading ' + esc(dir) + '…</span></li>';
     add.disabled = true;
@@ -167,10 +183,7 @@ export function initFinder(h) {
   });
   $('ap-list').addEventListener('click', (e) => { const d = e.target.closest('[data-i]'); if (d) into(+d.dataset.i); });
   $('ap-crumbs').addEventListener('click', (e) => { const c = e.target.closest('[data-jump]'); if (c) { $('ap-q').value = c.dataset.jump.replace(/\/?$/, '/'); ap.sel = 0; renderAddProject(); $('ap-q').focus(); } });
-  $('ap-machine').addEventListener('change', () => {
-    if ($('ap-machine').value === '+add') { closeAddProject(); hooks.addMachine(); return; }
-    ap.machine = $('ap-machine').value; ap.listing = null; $('ap-q').value = '~/'; renderAddProject(); $('ap-q').focus();
-  });
+  $('ap-machine').addEventListener('click', machineMenu);
   $('ap-form').addEventListener('submit', (e) => { e.preventDefault(); addHere(); });
   $('addproj').addEventListener('click', (e) => { if (e.target.closest('[data-apclose]')) closeAddProject(); });
   $('addproj').addEventListener('mousedown', (e) => { if (e.target === $('addproj')) closeAddProject(); });

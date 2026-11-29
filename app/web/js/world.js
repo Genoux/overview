@@ -1,7 +1,7 @@
-// World v10: a tiny, dense world after Hangar's floor. One island per machine, side by side; no bridges: each machine's
+// World v10: a tiny, dense world. One island per machine, side by side; no bridges: each machine's
 // blobs keep to their own island.
 // Each island holds its workspaces (project plots) in two tidy columns. A plot is three rows deep: a margin behind,
-// the desks (each blob's home, beside its slab, as in Hangar), and a front row where visitors stand.
+// the desks (each blob's home, beside its slab), and a front row where visitors stand.
 import { HOSTS, PROJECTS, INITIAL } from './core.js';
 
 export const OD = 3;          // plot depth: margin, desks, front row
@@ -18,7 +18,7 @@ export function buildWorld() {
     const ps = PROJECTS.filter((p) => p.host === host.id), rows = Math.max(1, Math.ceil(ps.length / 2));
     // even sizes from an even start: the background grid draws a line every 2 cells, so every island corner lands on one
     const even = (n) => n + (n % 2);
-    const CW = Math.max(...ps.map((p) => officeW(sessionsOf(p.id).length))), IW = even(2 * CW + 3), D = even(1 + rows * (OD + 1));
+    const CW = Math.max(officeW(0), ...ps.map((p) => officeW(sessionsOf(p.id).length))), IW = even(2 * CW + 3), D = even(1 + rows * (OD + 1));
     const isl = { h: host, idx: i, u0: U, v0: 0, u1: U + IW, v1: D, rooms: [], mid: U + 1 + CW };
     for (let u = isl.u0; u < isl.u1; u++) for (let v = isl.v0; v < isl.v1; v++) W.walk[key(u, v)] = i;
     ps.forEach((proj, j) => {
@@ -33,6 +33,8 @@ export function buildWorld() {
       room.visit = room.desks.map((dk, k) => room.guest.find((g) => Math.abs(g.u - dk.u) <= 1.01) || room.home[k]);
       W.offices[proj.id] = room; isl.rooms.push(room); W.rooms.push(room);
     });
+    // a machine with no project keeps its island, with one empty plot that adds the first project
+    if (!ps.length) isl.empty = { u0: U + 1, v0: 1, w: IW - 2, d: OD };
     W.hoods.push(isl);
     U += IW + GAP;
   });
