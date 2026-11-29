@@ -140,6 +140,14 @@
   --sg-overview-layout-label-gap: 7px;
   --sg-overview-layout-label-screen-inset: 2px;
   --sg-overview-layout-stacked-breakpoint: 860px;
+  --sg-overview-layout-search-w: 420px;
+  --sg-overview-layout-message-w: 440px;
+  --sg-overview-layout-logo-lg: 56px;
+  --sg-overview-layout-start-tile-min-w: 150px;
+  --sg-overview-layout-settings-nav-w: 220px;
+  --sg-overview-layout-settings-main-w: 760px;
+  --sg-overview-layout-settings-control-w: 300px;
+  --sg-overview-layout-rename-w: 260px;
   --sg-overview-motion-camera-rate: 10;
   --sg-overview-motion-hop-period: 800ms;
   --sg-overview-motion-diamond-flicker: 500ms;
