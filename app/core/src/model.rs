@@ -40,6 +40,10 @@ pub struct Session {
     pub waiting_on: Option<String>,
     /// The transcript this was read from (for the summarizer).
     pub path: String,
+    /// The wait is only a guess: a call that may need an approval has had no result for `APPROVAL_SECS`. A slow
+    /// command looks the same in the transcript, so whoever sees the terminal can overrule it.
+    #[serde(skip)]
+    pub wait_guessed: bool,
 }
 
 /// Whether a tool call with no result yet can be waiting on the owner. Each reader decides from the agent's own
@@ -79,6 +83,11 @@ pub const ACTIVE_SECS: u64 = 120; // a turn quiet for longer than this, with not
 pub const APPROVAL_SECS: u64 = 30; // a tool call pending this long is probably waiting for approval
 pub const STALL_SECS: u64 = 30 * 60; // a call that never asks, with no result for this long: the agent stopped mid-call
 pub const ASLEEP_SECS: u64 = 24 * 3600;
+
+/// Whether a waiting `seen` waits only on calls that may need an approval, not on a question to the owner.
+pub fn wait_guessed(seen: &Seen) -> bool {
+    !seen.pending.is_empty() && seen.pending.iter().all(|p| p.ask != Ask::Always)
+}
 
 pub fn infer(seen: &Seen, quiet: u64) -> (State, Option<String>) {
     if quiet >= ASLEEP_SECS {
@@ -179,6 +188,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(infer(&call(Ask::Maybe), 5).0, State::Run);
+        assert!(wait_guessed(&call(Ask::Maybe)) && !wait_guessed(&call(Ask::Always)));
         assert_eq!(
             infer(&call(Ask::Maybe), 45),
             (State::Wait, Some("Bash: pnpm db:migrate".into()))
