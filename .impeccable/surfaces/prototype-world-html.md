@@ -13,7 +13,7 @@ Audience and job: the owner, glancing across every agent session on three machin
 
 Content and proof: sample sessions using the owner's real project names, labelled as sample data. No invented product claims.
 
-Constraints (owner, 2026-11-05): isometric; a metric grid, not a fictional world or scenery; projects placed at positions on the grid; free pan and zoom; monochrome, in the spirit of Hangar's Signal theme but not Hangar's container/zone layout.
+Constraints (owner, 2026-11-05): isometric; a metric grid, not a fictional world or scenery; projects placed at positions on the grid; free pan and zoom; monochrome, in the spirit of the Signal theme, with no container/zone layout.
 
 Memorable moment: a waiting agent off-screen still pulls you to it. Its yellow marker clings to the stage edge, and Tab glides the camera to it.
 

@@ -13,7 +13,7 @@ Audience and job: the owner, glancing across every agent session on three machin
 
 Content and proof: sample sessions using the owner's real project names, labelled as sample data. No invented product claims.
 
-Constraints (owner, 2026-11-05): isometric; a metric grid, not a fictional world or scenery; projects placed at positions on the grid; free pan and zoom; monochrome, in the spirit of Hangar's Signal theme but not Hangar's container/zone layout.
+Constraints (owner, 2026-11-05): isometric; a metric grid, not a fictional world or scenery; projects placed at positions on the grid; free pan and zoom; monochrome, in the spirit of the Signal theme, with no container/zone layout.
 
 Memorable moment: a waiting agent off-screen still pulls you to it. Its yellow marker clings to the stage edge, and Tab glides the camera to it.
 
@@ -25,7 +25,7 @@ Unresolved: whether plot positions mean something (for example, recency) or are 
 - The title bar has a live-demo toggle and no Ctrl K hint: the prototype has no command palette, so a dead shortcut would mislead.
 - Plates keep the contract tokens (#232426, edge #424345) and add two extruded side faces (#18191b, #131415) so plates read as objects on the plane.
 - Zoom steps are integer device-pixel scales (1 to 8 device px per sprite pixel), so creatures and plates always share one scale.
-- Waiting and failed creatures carry a callout of 20 characters or fewer (Hangar floor rule), so the map says why a hand is raised.
+- Waiting and failed creatures carry a callout of 20 characters or fewer, so the map says why a hand is raised.
 - Labels are placed by collision avoidance. Callouts come first, then machine labels, then plot labels. A plot label that finds no clear spot is hidden until the reader zooms in, and a plate whose centre is off screen gets no label. The owner chose "Hide until zoomed in" for phones (2026-11-05); the rail lists every project regardless.
 
 ## v3 changes (owner requests, 2026-11-05)
