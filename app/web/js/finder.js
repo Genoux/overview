@@ -159,7 +159,7 @@ async function renderAddProject() {
   ap.listing = { dir, path: l.path };
   $('ap-crumbs').innerHTML = crumbs(l.path);
   const known = meta.projects.find((p) => p.machine === ap.machine && p.path === l.path);
-  add.disabled = false; add.innerHTML = (known ? 'open project' : 'add project') + ' <kbd>Ctrl ↵</kbd>';
+  add.disabled = false; add.innerHTML = '<kbd>Ctrl ↵</kbd>' + (known ? 'open project' : 'add project');
   add.title = (known ? 'Open ' : 'Add ') + shown(l.path) + ' and open a terminal there';
   const found = l.dirs.map((d) => ({ d, m: fuzzy(q, d) })).filter((x) => x.m).sort((a, b) => (q ? b.m.score - a.m.score : 0));
   const full = (d) => l.path.replace(/\/$/, '') + '/' + d;
