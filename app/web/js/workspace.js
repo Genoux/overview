@@ -232,7 +232,7 @@ function renderTabs(p) {
 function renderStart(p) {
   const h = '<div class="pstart"><div class="quiet"><h3>' + esc(p.name) + '</h3><p>' + esc(placeOf(p)) + '</p><div class="pstart__grid">' +
     Object.keys(AGENTS).map((a, i) => '<button type="button" class="sg-btn sg-btn--lg" data-start="' + a + '"><kbd>' + (i + 1) + '</kbd>' + agentIcon(a) + '<span>' + esc(agentName(a)) + '</span></button>').join('') +
-    '</div><p class="quiet__next">Agents not installed on this machine say so when started. Later, + in the tab bar starts more.</p></div></div>';
+    '</div></div></div>';
   if ($('pover').dataset.pid !== p.id || !$('pover').childElementCount) { $('pover').dataset.pid = p.id; $('pover').innerHTML = h; }
 }
 
@@ -253,7 +253,7 @@ function journeyBlock(pid, model) {
   // with two sessions or more, the header filters to one of them; the lines say who wrote them either way
   const who = [...new Set(all.map((j) => j.session))], named = journeyOf && meta.sessions.find((x) => x.id === journeyOf);
   const head = '<div class="jn__head"><h3 class="sg-popover__title" id="jn-label">journey · ' + shown.length + '</h3>' + (who.length > 1 ? selectTrigger('journey', journeyOf ? (named ? titleOf(named) : 'ended session') : 'all sessions', { id: 'jn-filter', labelledby: 'jn-label' }) : '') + '</div>';
-  if (!all.length) return '<section class="sg-popover__section">' + head + '<p class="pp__muted">' + (model ? 'Each time an agent here finishes a turn, a line about what it did lands here.' : 'Add an OpenRouter key in Settings: then each time an agent finishes a turn, a line about what it did lands here.') + '</p></section>';
+  if (!all.length) return '<section class="sg-popover__section">' + head + '<p class="pp__muted">' + (model ? 'Each turn an agent finishes adds a line here.' : 'Add a model key in Settings to log what each agent does.') + '</p></section>';
   const step = (j) => { const s = session(j.session);
     return '<li><button type="button" class="sg-row" data-tab="' + esc(j.session) + '" title="' + esc(j.line) + '">' + (j.state === 'wait' ? stateIcon('wait') : agentIcon(s ? s.agent : 'terminal')) +
       '<span class="sg-row__title">' + esc(j.line) + '</span><span class="sg-row__age">' + clock(j.at) + '</span>' + (journeyOf ? '' : '<span class="sg-row__meta">' + esc(s ? titleOf(s) : 'ended session') + '</span>') + '</button></li>'; };
@@ -278,18 +278,18 @@ function renderPanel(p) {
   const typed = el.querySelector('.tk-add input'), keep = typed && document.activeElement === typed ? typed.value : null;
   const stands = brief && brief.summary
     ? '<p class="pp__brief" title="' + esc(brief.summary) + '">' + esc(brief.summary) + '</p><span class="pp__muted">updated ' + fmtAgo(Math.round((Date.now() - brief.at) / 60000)) + '</span>'
-    : '<p class="pp__muted">' + (agents.length ? (model ? 'Press ✦ update for where the whole project stands.' : 'Add an OpenRouter key in Settings for a summary of the whole project.') : 'Nothing has run here yet.') + '</p>';
+    : '<p class="pp__muted">' + (agents.length ? (model ? 'Press ✦ update for a summary.' : 'Add a model key in Settings for a summary.') : 'Start an agent to get a summary.') + '</p>';
   const parts = [];
   let h = '<header class="sg-popover__section pp__head"><div><h2>' + esc(p.name) + '</h2><span class="pp__muted">' + esc(placeOf(p)) + '</span></div>' +
-    (model ? '<button type="button" class="sg-btn" data-analyze="' + p.id + '"' + (busy ? ' disabled' : '') + ' title="Ask the model where this project stands, and add what its sessions did to the journey">' + (busy ? SPIN + (analyzing ? ' updating' : ' reading sessions') : '✦ update') + '</button>' : '') +
+    (model ? '<button type="button" class="sg-btn" data-analyze="' + p.id + '"' + (busy ? ' disabled' : '') + ' title="Summarize the project and what its sessions did">' + (busy ? SPIN + (analyzing ? ' updating' : ' reading sessions') : '✦ update') + '</button>' : '') +
     '<button type="button" class="sg-icon-btn" data-panel="close" aria-label="Close">' + '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 3.5l5 5M8.5 3.5l-5 5" stroke="currentColor" stroke-width="1.3"/></svg></button></header>';
   parts.push(h, '<section class="sg-popover__section"><h3 class="sg-popover__title">summary</h3>' + stands + '</section>');
   h = '<div class="sg-tabs" role="tablist"><button class="sg-tab" role="tab" type="button" data-ptab="journey" aria-selected="' + (panelTab === 'journey') + '">journey</button><button class="sg-tab" role="tab" type="button" data-ptab="tasks" aria-selected="' + (panelTab === 'tasks') + '">tasks' + (open.length ? ' <span class="sg-tab__count">' + open.length + '</span>' : '') + '</button></div>';
   parts.push(h);
   if (panelTab === 'journey') { journeyRead(p.id); parts.push(nowBlock(p.id), journeyBlock(p.id, model)); }
   else {
-    parts.push('<section class="sg-popover__section">' + addField(p.id, 'A note for later · ! high · !! critical') +
-      (open.length ? '<div class="tk-list">' + open.map(taskRow).join('') + '</div>' : '<p class="pp__muted">Your own list for this project: what to pick up next, what to check tomorrow.</p>') + '</section>');
+    parts.push('<section class="sg-popover__section">' + addField(p.id, 'Add a task · ! high · !! critical') +
+      (open.length ? '<div class="tk-list">' + open.map(taskRow).join('') + '</div>' : '<p class="pp__muted">No tasks.</p>') + '</section>');
     if (done.length) parts.push('<section class="sg-popover__section"><button type="button" class="sg-link sg-link--subtle" data-showdone="1" aria-expanded="' + showDone + '">' + (showDone ? 'hide' : 'show') + ' done · ' + done.length + '</button>' + (showDone ? '<div class="tk-list">' + done.slice(0, 20).map(taskRow).join('') + '</div>' : '') + '</section>');
   }
   renderParts(el, parts);
