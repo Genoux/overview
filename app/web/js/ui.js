@@ -252,7 +252,7 @@ function renderTasks() {
   document.getElementById('tcount').textContent = open.length || '';
   const name = (pid) => { const p = meta.projects.find((x) => x.id === pid); return p ? p.name : pid || ''; };
   const groups = [...new Set(open.map((t) => t.project || ''))];
-  let h = '<div class="tasks-head"><h2>' + (open.length ? plural(open.length, 'task', 'tasks') + ' to do' : 'Nothing to do') + '</h2><p class="by">Your own notes for later. What your agents did is in each project’s journey.</p>' + addField('', 'Add a task · #project · ! high · !! critical') + '</div>';
+  let h = '<div class="tasks-head"><h2>' + (open.length ? plural(open.length, 'task', 'tasks') + ' to do' : 'Nothing to do') + '</h2>' + addField('', 'Add a task · #project · ! high · !! critical') + '</div>';
   for (const g of groups) {
     const mine = open.filter((t) => (t.project || '') === g), p = meta.projects.find((x) => x.id === g);
     const label = esc(g ? name(g) : 'no project') + (p && p.machine !== 'local' ? ' · ' + esc(p.machine) : '');
@@ -334,7 +334,7 @@ function renderToday() {
   let h = '<div class="head"><h2>' + (need.length === 1 ? '1 thing needs you' : need.length ? need.length + ' things need you' : 'Nothing needs you') + '</h2><p class="by">' + (live ? '' : 'since yesterday 18:40 · ') + done.length + ' finished · ' + openN + ' running · ' + HOSTS.length + (HOSTS.length > 1 ? ' machines' : ' machine') + llmLine() + '</p></div>';
   const jumps = [['need', 'needs you', need.length, ' sg-stat--wait'], ['run', 'running', run.length], ['done', 'finished', done.length], ['stale', 'stale', stale.length]];
   h += '<nav class="jump" aria-label="Jump to a group"><div class="sg-stats">' + jumps.map((j) => '<button type="button" data-jump="' + j[0] + '" class="sg-stat' + (j[2] ? j[3] || '' : ' is-zero') + '"><b class="sg-stat__value">' + j[2] + '</b><span class="sg-stat__label">' + j[1] + '</span></button>').join('') + '</div></nav>';
-  if (live && !S.length) { const last = meta.projects[meta.projects.length - 1]; pBrief.innerHTML = '<div class="sg-empty"><div>No agent yet. ' + (last ? 'Open a project and press + to start Claude Code, Codex or another agent. Overview keeps it running, tells you here when it needs you, and summarizes what it did.' : 'Add a project (a folder on this computer or one of your machines), then start Claude Code, Codex or another agent in it.') + '</p><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-wizard="' + (last ? esc(last.id) : '') + '">' + (last ? 'open ' + esc(last.name) : 'add project') + '</button></div><p class="quiet__next">search anything with <kbd>Ctrl K</kbd></div></div>'; return; }
+  if (live && !S.length) { const last = meta.projects[meta.projects.length - 1]; pBrief.innerHTML = '<div class="sg-empty"><p>No agents running. ' + (last ? 'Open a project to start one.' : 'Add a project to start your first one.') + '</p><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-wizard="' + (last ? esc(last.id) : '') + '">' + (last ? 'open ' + esc(last.name) : 'add project') + '</button></div><p class="quiet__next"><kbd>Ctrl K</kbd> search</p></div>'; return; }
   h += group('need', 'sg-group--wait', icon('wait'), 'needs you', need.length, '', need.length ? need.map((s) => srow(s, s.sum ? s.sum.needs : s.title, s.sum && s.sum.next, 'then')).join('') : '<div class="sg-row"><span></span><span class="sg-row__summary">Nothing is waiting on you.</span></div>');
   if (run.length) h += group('run', '', icon('run'), 'running', run.length, '', run.map((s) => srow(s, s.title, s.sum && s.sum.done)).join(''));
   if (done.length) h += group('done', '', icon('done'), 'finished', done.length, '<button class="sg-group__action" type="button" data-closeall="done">close all</button>', done.map((s) => srow(s, s.title, s.sum && s.sum.next, 'next')).join(''));
@@ -358,7 +358,7 @@ function renderProjects() {
   const projs = PROJECTS.map((p) => ({ p, ss: S.filter((s) => s.plot === p.id).sort((a, b) => rank(a) - rank(b)) })).filter((x) => live || x.ss.length);
   const blockedN = projs.filter((x) => x.ss.length && rank(x.ss[0]) < 2).length;
   let h = '<div class="head"><h2>' + plural(projs.length, 'project', 'projects') + '</h2><p class="by">' + (blockedN ? blockedN + ' waiting on you · ' : '') + plural(S.length, 'agent', 'agents') + ' on ' + plural(HOSTS.length, 'machine', 'machines') + '</p></div>';
-  if (!projs.length) h += '<div class="sg-empty"><div>No projects yet. A project is a folder, on this computer or on one of your machines.</div><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-wizard="folder">open a folder</button></div></div>';
+  if (!projs.length) h += '<div class="sg-empty"><div>No projects. A project is a folder here or on one of your machines.</div><div class="quiet__actions"><button class="sg-btn sg-btn--primary" type="button" data-wizard="folder">add project</button></div></div>';
   for (const host of HOSTS) {
     const lead = (x) => (x.ss[0] ? rank(x.ss[0]) : 9);
     const mine = projs.filter((x) => x.p.host === host.id).sort((a, b) => lead(a) - lead(b));
@@ -578,7 +578,7 @@ function machinesSection() {
       '<span class="sg-row__meta">' + sub + (failed ? ' · ' + esc(m.error) : '') + '</span>' +
       '<div class="sg-row__actions">' + (m.status === 'connected' && !m.sessions ? '<button class="sg-btn sg-btn--primary" type="button" data-maddproject="' + esc(m.alias) + '">add project</button>' : '') + '<button class="sg-btn" type="button" data-mrename="' + esc(m.alias) + '">' + (renaming === m.alias ? 'save' : 'rename') + '</button><button class="sg-btn" type="button" data-mremove="' + esc(m.alias) + '">remove</button></div></div>';
   }
-  return setCard('Machines', 'Computers Overview reaches over your ssh.',
+  return setCard('Machines', 'Reached over ssh. Nothing is installed on them.',
     '<div class="mlist">' + rows + '</div><footer class="set-card__foot"><button class="sg-btn" type="button" data-madd="1">Add a machine</button></footer>');
 }
 function aiSection() {
@@ -587,7 +587,7 @@ function aiSection() {
   const withKey = !live || (l.has_key && !keyEdit);
   const connection = withKey
     ? setRow('Status', '', state) +
-      setRow('API key', 'Stored in your keychain.', '<span class="set-value">in your keychain</span><button class="sg-btn" type="button" data-llmkey="1">replace</button>') +
+      setRow('API key', '', '<span class="set-value">in your keychain</span><button class="sg-btn" type="button" data-llmkey="1">replace</button>') +
       setRow('Model', '', '<input class="sg-input sg-input--mono" name="model" value="' + model + '" spellcheck="false" placeholder="openai/gpt-oss-120b" aria-label="Model">') +
       setRow('Endpoint', '', '<input class="sg-input sg-input--mono" name="base_url" value="' + base + '" spellcheck="false" aria-label="Endpoint">') +
       '<footer class="set-card__foot"><span class="llm-note" id="llm-note"></span><button class="sg-btn" type="button" data-llmtest="1">test</button><button class="sg-btn sg-btn--primary" type="submit">save</button></footer>'
