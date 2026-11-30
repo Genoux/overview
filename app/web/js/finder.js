@@ -166,7 +166,7 @@ async function renderAddProject() {
   ap.items = (l.path !== '/' && !q ? [{ up: true }] : []).concat(found.map(({ d }) => ({ d, path: full(d), project: meta.projects.some((p) => p.machine === ap.machine && p.path === full(d)) })));
   list.innerHTML = ap.items.length ? ap.items.map((x, i) => '<div class="sg-listbox__option" role="option" id="ap-' + i + '" data-at="' + i + '"' + (x.up ? ' aria-label="up one folder"' : '') + '>' +
     (x.up ? UP + '<span>..</span>' : FOLDER + '<span>' + esc(x.d) + '</span>' + (x.project ? '<span class="sg-tag">project</span>' : '')) + '</div>').join('')
-    : '<div class="sg-empty">' + (q ? 'No folder matches “' + esc(q) + '”. Keep typing, or press Backspace.' : 'No folders in here. Add this one, or go back up.') + '</div>';
+    : '<div class="sg-empty">' + (q ? 'No folder matches “' + esc(q) + '”. Keep typing, or press Backspace.' : 'No subfolders. Add this one or go up.') + '</div>';
   ap.active = activate($('ap-q'), list, Math.min(ap.active, ap.items.length - 1));
 }
 function into(i) {

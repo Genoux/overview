@@ -212,7 +212,7 @@ body.view-project .resizer[data-resize="rail"], body:has(#settings:not([hidden])
 /* ---------------- a project: its tabs, its overview, its sessions ---------------- */
 body.view-project .rail, body.view-project .work { display: none; }
 .pview { grid-column: 2 / -1; grid-row: 2; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.pover { flex: 1; min-height: 0; overflow-y: auto; }
+.pover { position: relative; flex: 1; min-height: 0; overflow-y: auto; }
 
 
 /* Add project: machine and folder side by side, the path, then the folders of the current one */
@@ -272,8 +272,7 @@ p.pp__muted { font: var(--sg-type-body-small); }
 /* a project with no session yet */
 .pstart { position: absolute; inset: 0; display: grid; place-items: center; }
 .pstart .quiet { max-width: var(--sg-size-dialog-md); }
-.pstart__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--sg-overview-layout-start-tile-min-w), 1fr)); gap: var(--sg-space-8); width: 100%; margin-top: var(--sg-space-8); }
-.pstart__grid > .sg-btn { width: 100%; }
+.pstart__grid { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sg-space-8); margin-top: var(--sg-space-8); }
 #toast { cursor: pointer; }
 
 /* the Overview's task list: one group per project */
