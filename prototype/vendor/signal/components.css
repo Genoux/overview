@@ -477,7 +477,8 @@
 .sg-tabstrip__close > svg { width: var(--sg-size-icon-xs); height: var(--sg-size-icon-xs); }
 .sg-tabstrip__close:hover { color: var(--sg-text-primary); background-color: var(--sg-state-pressed); }
 .sg-tabstrip__tab:not(:hover, :focus-within, :has(> .sg-tabstrip__open[aria-current]:not([aria-current="false"]))) > .sg-tabstrip__close { visibility: hidden; }
-.sg-tabstrip > .sg-icon-btn { align-self: center; }
+/* The add button keeps the strip's end padding from the last tab, and from the strip's start when it has no tabs. */
+.sg-tabstrip > .sg-icon-btn { align-self: center; margin-inline-start: var(--sg-space-8); }
 .sg-tabstrip__end { display: flex; flex: 1 0 auto; align-items: center; justify-content: flex-end; gap: var(--sg-space-8); min-width: 0; padding-inline-start: var(--sg-space-12); }
 .sg-tabstrip__meta { min-width: 0; overflow: hidden; font: var(--sg-type-meta); color: var(--sg-text-subtle); white-space: nowrap; text-overflow: ellipsis; }
 .sg-tabstrip__count { font: var(--sg-type-meta); font-variant-numeric: tabular-nums; color: var(--sg-text-subtle); }
