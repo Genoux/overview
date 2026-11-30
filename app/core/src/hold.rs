@@ -297,14 +297,14 @@ fn attach(
     master: &Arc<Mutex<Box<dyn MasterPty + Send>>>,
     killer: &Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>>,
 ) {
-    // The output loop writes to the client while holding the screen lock, so a client that
-    // stops reading must fail its write and be dropped instead of freezing the agent.
-    if conn.set_write_timeout(Some(CLIENT_STALL)).is_err() {
-        return;
-    }
     let Ok(mut reader) = conn.try_clone() else {
         return;
     };
+    // The output loop writes to the client while holding the screen lock, so a client that stops reading must fail
+    // its write and be dropped instead of freezing the agent: one whose write cannot be bounded never takes output.
+    // macOS refuses the option (EINVAL) once the client has closed, as one that sent a command and left has; the
+    // command must still be read. Measured 2026-11-30 on a macOS runner: ending a session from the list did nothing.
+    let bounded = conn.set_write_timeout(Some(CLIENT_STALL)).is_ok();
     {
         let mut s = screen.lock().unwrap();
         let mut first = b"\x1b[H\x1b[2J".to_vec();
@@ -315,7 +315,7 @@ fn attach(
         // A client that cannot take the screen (one that sent a command and left, as closing a tab does) gets no
         // output, but the commands it sent are still read below.
         let mut conn = conn;
-        if conn.write_all(&first).is_ok() {
+        if bounded && conn.write_all(&first).is_ok() {
             s.client = Some(conn);
         }
     }
