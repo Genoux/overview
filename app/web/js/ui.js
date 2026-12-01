@@ -6,7 +6,7 @@ import { gene } from './creatures.js';
 import { buildWorld } from './world.js';
 import { body, simulate, settle, onStateChange, activity, resetLife } from './life.js';
 import { live, loadReal, watch, act, where, meta, refreshNow, onSnapshot, plotOf, projectByPlot } from './source.js';
-import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, start as startSession } from './workspace.js';
+import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, markAllRead, start as startSession } from './workspace.js';
 import { initFinder, openPalette, openAddProject } from './finder.js';
 import { agentIcon, stateIcon } from './agents.js';
 import { taskRow, addField, taskClick, taskSubmit, openTasks, doneTasks, autoAnalyze, setAutoAnalyze } from './tasks.js';
@@ -715,7 +715,7 @@ if (live) {
 // the Overview (today, tasks, the map) is what shows when no project is open
 const overview = (t) => { if (t) showTab(t); requestAnimationFrame(() => { resize(); updateWorkspace(); }); };
 initWorkspace({ toast, overviewTab: () => tab, showOverview: overview, addProject: () => openAddProject(), addTask: (s) => { showOverview(); taskFrom(byId(s.id) || { id: s.id, title: (s.summary && s.summary.title) || s.agent, plot: plotOf(s.project), sum: s.summary }); } });
-initFinder({ toast, openProject, openSession, start: startSession, showOverview: (t) => { showOverview(); overview(t); }, openSettings, addMachine: openAddMachine, addTask: () => { showOverview(); overview('tasks'); const i = pTasks.querySelector('.tk-add input'); if (i) i.focus(); } });
+initFinder({ toast, openProject, openSession, start: startSession, showOverview: (t) => { showOverview(); overview(t); }, openSettings, addMachine: openAddMachine, markAllRead, addTask: () => { showOverview(); overview('tasks'); const i = pTasks.querySelector('.tk-add input'); if (i) i.focus(); } });
 onSnapshot(() => updateWorkspace());
 document.getElementById('search-btn').addEventListener('click', openPalette);
 // the app's shortcuts. Ctrl+K is also a shell's kill-line, so inside a terminal it is Ctrl+Shift+K
