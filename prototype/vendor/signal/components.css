@@ -77,6 +77,9 @@
 .sg-btn--primary { background: var(--sg-accent-bg); border-color: var(--sg-accent-border); }
 .sg-btn--primary:hover { background: var(--sg-accent-bg-hover); border-color: var(--sg-accent-border); }
 .sg-btn--primary:active { background: var(--sg-accent-bg-pressed); }
+/* Danger: the one action of a confirm dialog that destroys something. The err tint, never a solid red. */
+.sg-btn--danger { color: var(--sg-status-err-fg); background: var(--sg-status-err-bg); border-color: var(--sg-status-err-border); }
+.sg-btn--danger:hover { border-color: var(--sg-status-err-fg); }
 /* Ghost: the borderless title-bar button. */
 .sg-btn--ghost {
   height: var(--sg-size-control-sm);
