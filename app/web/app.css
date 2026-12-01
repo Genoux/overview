@@ -185,6 +185,9 @@ body.view-project .resizer[data-resize="rail"], body:has(#settings:not([hidden])
 .term { position: absolute; inset: var(--sg-space-8) var(--sg-space-4) var(--sg-space-4) var(--sg-space-10); }
 .wpane__note { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .wpane { position: relative; }
+.terms.is-split > .term.is-left { right: calc(50% + var(--sg-space-4)); }
+.terms.is-split > .term.is-right { left: calc(50% + var(--sg-space-4)); }
+.terms.is-split::after { content: ""; position: absolute; top: var(--sg-space-8); bottom: var(--sg-space-4); left: 50%; border-left: var(--sg-border-width-hairline) solid var(--sg-border-subtle); }
 .wpane__note .quiet { pointer-events: auto; background: var(--sg-surface-sunken); }
 .agent-icon--xl { width: calc(2 * var(--sg-size-icon-sm)); height: calc(2 * var(--sg-size-icon-sm)); }
 
