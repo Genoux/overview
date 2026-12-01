@@ -772,6 +772,135 @@ fn notify(title: String, body: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Saves a pasted image where an agent can read it and returns its path: Claude Code attaches an image it is given the
+/// path of. Only PNG, JPEG, GIF and WebP up to 20 MB; kept in the app's data for a week.
+#[tauri::command(async)]
+fn paste_image(app: tauri::AppHandle, data: String) -> Result<String, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|e| e.to_string())?;
+    save_image(&app, &bytes)
+}
+
+fn save_image(app: &tauri::AppHandle, bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err("images up to 20 MB".into());
+    }
+    let ext = image_kind(bytes).ok_or("only PNG, JPEG, GIF or WebP images")?;
+    let dir = data_dir(app)?.join("pasted");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let week = std::time::Duration::from_secs(7 * 86_400);
+    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let stale = old
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > week);
+        if stale {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    let path = dir.join(format!(
+        "{}.{ext}",
+        owned::new_id().map_err(|e| e.to_string())?
+    ));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// What Ctrl+Shift+V puts into a terminal. The page cannot read the clipboard itself: WebKitGTK refuses its
+/// Clipboard API (NotAllowedError, measured 2026-12-01), so it is read here with the system's own tools.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum Pasted {
+    Text { text: String },
+    Image { path: String },
+    Empty,
+}
+
+/// Text when the clipboard holds any; otherwise an image, saved and given as its path.
+#[tauri::command(async)]
+fn clipboard_paste(app: tauri::AppHandle) -> Result<Pasted, String> {
+    let text = clipboard(ClipKind::Text).unwrap_or_default();
+    if !text.is_empty() {
+        return Ok(Pasted::Text {
+            text: String::from_utf8_lossy(&text).into_owned(),
+        });
+    }
+    match clipboard(ClipKind::Png) {
+        Some(png) if !png.is_empty() => Ok(Pasted::Image {
+            path: save_image(&app, &png)?,
+        }),
+        _ => Ok(Pasted::Empty),
+    }
+}
+
+enum ClipKind {
+    Text,
+    Png,
+}
+
+/// One kind of the clipboard's content, through `wl-paste` (Wayland), `xclip` (X11) or `pbpaste`/`osascript`
+/// (macOS). None when the clipboard holds none of it or the tool is missing.
+fn clipboard(kind: ClipKind) -> Option<Vec<u8>> {
+    let (tool, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
+        match kind {
+            ClipKind::Text => ("pbpaste", vec![]),
+            ClipKind::Png => ("osascript", vec!["-e", "the clipboard as «class PNGf»"]),
+        }
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        match kind {
+            ClipKind::Text => ("wl-paste", vec!["--no-newline", "--type", "text"]),
+            ClipKind::Png => ("wl-paste", vec!["--type", "image/png"]),
+        }
+    } else {
+        match kind {
+            ClipKind::Text => (
+                "xclip",
+                vec!["-selection", "clipboard", "-t", "UTF8_STRING", "-o"],
+            ),
+            ClipKind::Png => (
+                "xclip",
+                vec!["-selection", "clipboard", "-t", "image/png", "-o"],
+            ),
+        }
+    };
+    let out = overview_core::procs::program(tool)
+        .args(&args)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    match kind {
+        ClipKind::Png if cfg!(target_os = "macos") => {
+            applescript_data(String::from_utf8_lossy(&out.stdout).trim())
+        }
+        _ => Some(out.stdout),
+    }
+}
+
+/// The bytes in AppleScript's `«data PNGf89504E47…»`.
+fn applescript_data(s: &str) -> Option<Vec<u8>> {
+    let hex = s.strip_prefix("«data PNGf")?.strip_suffix('»')?;
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// An image's kind by its first bytes, never by what the page says it is.
+fn image_kind(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("jpg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
+        _ => None,
+    }
+}
+
 /// An AppleScript string literal: the body can hold a model's summary, which must not end the string early.
 fn applescript_text(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
@@ -1302,6 +1431,8 @@ fn main() {
             project_reveal,
             open_url,
             notify,
+            paste_image,
+            clipboard_paste,
             project_rename,
             project_analyze,
             start,
@@ -1321,6 +1452,26 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_macos_clipboard_image_is_read_from_its_applescript_form() {
+        assert_eq!(
+            applescript_data("«data PNGf89504E47»"),
+            Some(vec![0x89, b'P', b'N', b'G'])
+        );
+        assert_eq!(applescript_data("«data PNGf8950Z»"), None);
+        assert_eq!(applescript_data("plain text"), None);
+    }
+
+    #[test]
+    fn a_pasted_image_is_known_by_its_bytes() {
+        assert_eq!(image_kind(b"\x89PNG\r\n\x1a\n"), Some("png"));
+        assert_eq!(image_kind(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+        assert_eq!(image_kind(b"GIF89a"), Some("gif"));
+        assert_eq!(image_kind(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+        assert_eq!(image_kind(b"#!/bin/sh\nrm -rf /"), None);
+        assert_eq!(image_kind(b""), None);
+    }
 
     #[test]
     fn a_notification_cannot_break_out_of_its_applescript_string() {
