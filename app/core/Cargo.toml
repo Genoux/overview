@@ -15,4 +15,4 @@ regex = "1"
 ureq = { version = "2", features = ["json"] }
 base64 = "0.22"
 portable-pty = "0.9"
-vt100 = "0.15"
+vt100 = "0.18"

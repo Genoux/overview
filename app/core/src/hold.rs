@@ -132,13 +132,17 @@ fn title_change(
 pub struct Mirror(vt100::Parser);
 impl Mirror {
     pub fn new(cols: u16, rows: u16) -> Self {
-        Mirror(vt100::Parser::new(rows.max(2), cols.max(2), 0))
+        Mirror(vt100::Parser::new(
+            cells(rows.max(2)),
+            cells(cols.max(2)),
+            0,
+        ))
     }
     pub fn feed(&mut self, bytes: &[u8]) {
         self.0.process(bytes);
     }
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        self.0.set_size(rows.max(2), cols.max(2));
+        self.0.set_size(cells(rows.max(2)), cells(cols.max(2)));
     }
     /// The screen's text, without trailing blank lines.
     pub fn text(&self) -> String {
@@ -200,6 +204,47 @@ struct Screen {
     client: Option<UnixStream>,
 }
 
+/// Rows kept above the screen for a reattach: the same as the app's own terminal keeps (`workspace.js`).
+const HISTORY: usize = 5000;
+
+/// A terminal dimension as vt100 takes it: never zero.
+fn cells(n: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
+/// What a new client is sent: the rows that scrolled away, so they land in its own scrollback, then the screen.
+fn replay(parser: &mut vt100::Parser) -> Vec<u8> {
+    let mut out = Vec::new();
+    if parser.screen().alternate_screen() {
+        out.extend(b"\x1b[?1049h");
+    }
+    out.extend(b"\x1b[H\x1b[2J");
+    let (rows, cols) = parser.screen().size();
+    let rows = usize::from(rows.get());
+    let screen = parser.screen_mut();
+    screen.set_scrollback(usize::MAX);
+    let mut left = screen.scrollback();
+    let had_history = left > 0;
+    // At scrollback offset n the screen's top row is the n-th row from the end of the history, so walking the
+    // offset down a page at a time yields every row once, oldest first.
+    while left > 0 {
+        screen.set_scrollback(left);
+        let take = left.min(rows);
+        for row in screen.rows_formatted(0, cols.get()).take(take) {
+            out.extend(row.as_bytes());
+            out.extend(b"\x1b[m\r\n");
+        }
+        left -= take;
+    }
+    screen.set_scrollback(0);
+    if had_history {
+        // the screen below starts by clearing what is visible: scroll the last history rows out of view first
+        out.extend(b"\r\n".repeat(rows));
+    }
+    out.extend(screen.state_formatted().as_bytes());
+    out
+}
+
 /// Runs `argv` in a new terminal in `cwd` and serves it on `dir/sock` until the agent ends. Blocks.
 pub fn run(dir: &Path, cwd: &Path, argv: &[String]) -> std::io::Result<()> {
     let (cols, rows) = (120, 40);
@@ -230,10 +275,8 @@ pub fn run(dir: &Path, cwd: &Path, argv: &[String]) -> std::io::Result<()> {
     let mut output = pair.master.try_clone_reader().map_err(io)?;
     let input = Arc::new(Mutex::new(pair.master.take_writer().map_err(io)?));
     let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
-    // ponytail: only the visible screen survives a reattach, not the scrollback above it; send the
-    // parser's scrollback rows too if losing history on reattach turns out to matter
     let screen = Arc::new(Mutex::new(Screen {
-        parser: vt100::Parser::new(rows, cols, 0),
+        parser: vt100::Parser::new(cells(rows), cells(cols), HISTORY),
         client: None,
     }));
 
@@ -307,11 +350,7 @@ fn attach(
     let bounded = conn.set_write_timeout(Some(CLIENT_STALL)).is_ok();
     {
         let mut s = screen.lock().unwrap();
-        let mut first = b"\x1b[H\x1b[2J".to_vec();
-        if s.parser.screen().alternate_screen() {
-            first.splice(0..0, b"\x1b[?1049h".iter().copied());
-        }
-        first.extend(s.parser.screen().state_formatted());
+        let first = replay(&mut s.parser);
         // A client that cannot take the screen (one that sent a command and left, as closing a tab does) gets no
         // output, but the commands it sent are still read below.
         let mut conn = conn;
@@ -361,7 +400,11 @@ fn resize(master: &(dyn MasterPty + Send), screen: &Mutex<Screen>, cols: u16, ro
         let _ = master.resize(size(rows - 1, cols));
     }
     let _ = master.resize(size(rows, cols));
-    screen.lock().unwrap().parser.set_size(rows, cols);
+    screen
+        .lock()
+        .unwrap()
+        .parser
+        .set_size(cells(rows), cells(cols));
 }
 
 #[cfg(test)]
@@ -378,6 +421,54 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         false
+    }
+
+    #[test]
+    fn a_reattached_client_gets_the_history_and_the_screen() {
+        let mut held = vt100::Parser::new(cells(5), cells(20), HISTORY);
+        for i in 0..30 {
+            held.process(format!("line {i:02}\r\n").as_bytes());
+        }
+        held.process(b"\x1b[1mbold\x1b[m now");
+        let bytes = replay(&mut held);
+        assert_eq!(
+            held.screen().scrollback(),
+            0,
+            "the holder's own view is left at the bottom"
+        );
+
+        let mut client = vt100::Parser::new(cells(5), cells(20), HISTORY);
+        client.process(&bytes);
+        assert_eq!(client.screen().contents(), held.screen().contents());
+        assert_eq!(
+            client.screen().cursor_position(),
+            held.screen().cursor_position()
+        );
+        assert!(client.screen().cell(4, 0).unwrap().bold());
+
+        let text = String::from_utf8_lossy(&bytes);
+        let at: Vec<usize> = (0..30)
+            .map(|i| {
+                text.find(&format!("line {i:02}"))
+                    .expect("every row is replayed")
+            })
+            .collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "oldest first");
+        client.screen_mut().set_scrollback(usize::MAX);
+        assert!(
+            client.screen().contents().starts_with("line 00"),
+            "the history lands in the client's scrollback"
+        );
+    }
+
+    #[test]
+    fn a_reattached_full_screen_program_stays_on_its_screen() {
+        let mut held = vt100::Parser::new(cells(5), cells(20), HISTORY);
+        held.process(b"before\r\n\x1b[?1049hfull screen");
+        let mut client = vt100::Parser::new(cells(5), cells(20), HISTORY);
+        client.process(&replay(&mut held));
+        assert!(client.screen().alternate_screen());
+        assert_eq!(client.screen().contents(), "full screen");
     }
 
     #[test]
