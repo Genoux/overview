@@ -100,7 +100,7 @@ function terminalFor(id) {
       if (e.type === 'keydown') type('\x1b\r');
       return false;
     }
-    return !(e.ctrlKey && e.shiftKey && /^[ktwp\d]$/i.test(e.key)) && !(e.ctrlKey && /^Page(Up|Down)$/.test(e.key));
+    return !(e.ctrlKey && e.shiftKey && /^[ktwp\d]$/i.test(e.key)) && !(e.ctrlKey && /^(Page(Up|Down)|Tab)$/.test(e.key));
   });
   term.onData(type); term.onBinary(type);
   terms.set(id, t);
@@ -130,14 +130,29 @@ function dropTerminal(id) { const t = terms.get(id); if (t) { t.term.dispose(); 
 export function openProject(pid, tab) {
   if (!project(pid)) return;
   const changed = view.project !== pid || (tab && view.tab[pid] !== tab);
-  view.project = pid; if (tab) { view.tab[pid] = tab; markRead(tab); }
+  view.project = pid; if (tab) { view.tab[pid] = tab; markRead(tab); visit(tab); }
   folded[pid] = false; saveFolded();
   render();
   if (changed) focusTab();
 }
 export function openSession(id) { const s = session(id); if (s) openProject(s.project, id); }
 export function showOverview() { view.project = null; render(); hooks.showOverview(); }
-function showTab(tab) { if (!view.project) return; view.tab[view.project] = tab; markRead(tab); render(); focusTab(); }
+function showTab(tab) { if (!view.project) return; view.tab[view.project] = tab; markRead(tab); visit(tab); render(); focusTab(); }
+
+/* ---------------- Ctrl+Tab: most recently used, across projects ---------------- */
+// sessions newest first, as they were last shown. While Ctrl is held each Ctrl+Tab steps one further back, like an
+// app switcher, and releasing Ctrl brings the one it stopped on to the front: two quick presses flip between the
+// last two sessions, wherever they are.
+let recent = [], walking = null;
+function visit(id) { if (walking === null && session(id)) recent = [id, ...recent.filter((x) => x !== id)]; }
+export function switchRecent(step) {
+  recent = recent.filter((id) => session(id));
+  if (!recent.length || (recent.length === 1 && recent[0] === activeTab())) return;
+  if (walking === null) walking = recent[0] === activeTab() ? 0 : -1;
+  walking = (((walking + step) % recent.length) + recent.length) % recent.length;
+  openSession(recent[walking]);
+}
+export function endSwitch() { if (walking === null) return; const id = recent[walking]; walking = null; visit(id); }
 function focusTab() { requestAnimationFrame(() => { fitNow(); if (activeTab() === OVER) { const f = document.querySelector('.pstart__agent'); if (f) f.focus({ preventScroll: true }); return; } const t = terms.get(activeTab()); if (t && !t.el.hidden) t.term.focus(); }); }
 const tabsOf = (pid) => { const ids = ordered(pid).map((s) => s.id); return ids.length ? ids : [OVER]; };
 export function cycle(step) { if (!view.project) return; const all = tabsOf(view.project), i = all.indexOf(activeTab()); showTab(all[(i + step + all.length) % all.length]); }
