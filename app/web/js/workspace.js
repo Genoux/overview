@@ -81,7 +81,7 @@ function terminalTheme() {
 }
 function terminalFor(id) {
   if (terms.has(id)) return terms.get(id);
-  const el = document.createElement('div'); el.className = 'term'; el.hidden = true; $('terms').append(el);
+  const el = document.createElement('div'); el.className = 'term'; el.hidden = true; el.dataset.session = id; $('terms').append(el);
   const term = new Terminal({ fontFamily: '"JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "Symbols Nerd Font Mono", ui-monospace, monospace', fontSize: 13, lineHeight: 1.15, cursorBlink: true, scrollback: 5000, theme: terminalTheme() });
   const fit = new FitAddon(); term.loadAddon(fit); term.open(el);
   // a link opens in the browser on Ctrl+click (Cmd on macOS), as in other terminals: a plain click stays the
@@ -100,7 +100,7 @@ function terminalFor(id) {
       if (e.type === 'keydown') type('\x1b\r');
       return false;
     }
-    return !(e.ctrlKey && e.shiftKey && /^[ktwp\d]$/i.test(e.key)) && !(e.ctrlKey && /^(Page(Up|Down)|Tab)$/.test(e.key));
+    return !(e.ctrlKey && e.shiftKey && /^[ktwpd\d]$/i.test(e.key)) && !(e.ctrlKey && /^(Page(Up|Down)|Tab)$/.test(e.key));
   });
   term.onData(type); term.onBinary(type);
   terms.set(id, t);
@@ -120,9 +120,11 @@ async function attach(id) {
 }
 const activeTab = () => (view.project ? view.tab[view.project] || OVER : null);
 function fitNow() {
-  const id = activeTab(), t = terms.get(id); if (!t || t.el.hidden) return;
-  try { t.fit.fit(); } catch (e) { return; }
-  if (t.attached) tauri.invoke('resize', { id, cols: t.term.cols, rows: t.term.rows }).catch(() => {});
+  for (const [id, t] of terms) {
+    if (t.el.hidden) continue;
+    try { t.fit.fit(); } catch (e) { continue; }
+    if (t.attached) tauri.invoke('resize', { id, cols: t.term.cols, rows: t.term.rows }).catch(() => {});
+  }
 }
 function dropTerminal(id) { const t = terms.get(id); if (t) { t.term.dispose(); t.el.remove(); terms.delete(id); } }
 
@@ -130,14 +132,33 @@ function dropTerminal(id) { const t = terms.get(id); if (t) { t.term.dispose(); 
 export function openProject(pid, tab) {
   if (!project(pid)) return;
   const changed = view.project !== pid || (tab && view.tab[pid] !== tab);
-  view.project = pid; if (tab) { view.tab[pid] = tab; markRead(tab); visit(tab); }
+  view.project = pid; if (tab) { place(pid, tab); view.tab[pid] = tab; markRead(tab); visit(tab); }
   folded[pid] = false; saveFolded();
   render();
   if (changed) focusTab();
 }
 export function openSession(id) { const s = session(id); if (s) openProject(s.project, id); }
 export function showOverview() { view.project = null; render(); hooks.showOverview(); }
-function showTab(tab) { if (!view.project) return; view.tab[view.project] = tab; markRead(tab); visit(tab); render(); focusTab(); }
+function showTab(tab) { if (!view.project) return; place(view.project, tab); view.tab[view.project] = tab; markRead(tab); visit(tab); render(); focusTab(); }
+
+/* ---------------- split: two of a project's running sessions side by side ---------------- */
+// a pair keeps its two places, [left, right], while the focus moves between them; showing a session that is not in
+// it puts it in the focused place. A pair whose session stops running comes apart by itself.
+const pairs = {};
+function pairOf(pid) {
+  const pair = pairs[pid];
+  if (pair && !pair.every((id) => { const s = session(id); return s && s.project === pid && s.live; })) delete pairs[pid];
+  return pairs[pid] || null;
+}
+function place(pid, tab) { const pair = pairOf(pid); if (pair && !pair.includes(tab) && session(tab) && session(tab).live) pair[Math.max(0, pair.indexOf(view.tab[pid]))] = tab; }
+export function toggleSplit() {
+  const pid = view.project; if (!pid) return;
+  if (pairOf(pid)) { delete pairs[pid]; render(); focusTab(); return; }
+  const here = activeTab(), running = (id) => { const s = session(id); return s && s.project === pid && s.live && id !== here; };
+  const other = recent.find(running) || ordered(pid).map((s) => s.id).find(running);
+  if (!session(here) || !session(here).live || !other) { hooks.toast('A split needs two running sessions in this project'); return; }
+  pairs[pid] = [here, other]; render(); focusTab();
+}
 
 /* ---------------- Ctrl+Tab: most recently used, across projects ---------------- */
 // sessions newest first, as they were last shown. While Ctrl is held each Ctrl+Tab steps one further back, like an
@@ -399,8 +420,15 @@ async function resumeSession(s) {
 function renderPane() {
   const s = session(activeTab());
   $('wpane').hidden = !s; $('pover').hidden = !!s;
-  for (const [id, x] of terms) x.el.hidden = !s || id !== s.id || !s.live;
+  const pair = s && pairOf(s.project), shown = pair || (s ? [s.id] : []);
+  $('terms').classList.toggle('is-split', !!pair);
+  for (const [id, x] of terms) {
+    x.el.hidden = !shown.includes(id) || !session(id) || !session(id).live;
+    x.el.classList.toggle('is-left', !!pair && id === pair[0]);
+    x.el.classList.toggle('is-right', !!pair && id === pair[1]);
+  }
   if (!s) return;
+  if (pair) for (const id of pair) if (id !== s.id) { const o = terminalFor(id); o.el.hidden = !o.attached; attach(id); }
   // what the owner is looking at is read, unless they asked to keep it unread
   if (unread(s) && seen[s.id] !== UNREAD && document.hasFocus()) { markRead(s.id); renderSide(); renderTabs(project(s.project)); }
   const t = terminalFor(s.id);
@@ -496,6 +524,12 @@ export function initWorkspace(h) {
     if (a === 'resume') resumeSession(s);
   });
   new ResizeObserver(() => fitNow()).observe($('terms'));
+  // in a split, clicking into a pane moves the focus there; its tab becomes the current one
+  $('terms').addEventListener('mousedown', (e) => {
+    const el = e.target.closest('.term'), id = el && el.dataset.session;
+    if (!id || !view.project || !pairOf(view.project) || id === activeTab()) return;
+    view.tab[view.project] = id; markRead(id); visit(id); renderTabs(project(view.project)); renderPane();
+  });
   window.addEventListener('resize', fitNow);
   render();
 }
