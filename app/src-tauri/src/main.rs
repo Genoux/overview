@@ -61,16 +61,11 @@ fn sessions_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 fn load<T: for<'a> Deserialize<'a> + Default>(app: &tauri::AppHandle, name: &str) -> T {
     data_dir(app)
-        .ok()
-        .and_then(|d| std::fs::read_to_string(d.join(name)).ok())
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .map(|d| overview_core::store::read(&d.join(name)))
         .unwrap_or_default()
 }
 fn store<T: Serialize>(app: &tauri::AppHandle, name: &str, v: &T) -> Result<(), String> {
-    let d = data_dir(app)?;
-    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-    std::fs::write(d.join(name), serde_json::to_string_pretty(v).unwrap())
-        .map_err(|e| e.to_string())
+    overview_core::store::write(&data_dir(app)?.join(name), v)
 }
 
 /* ---------------- starting holders ---------------- */
