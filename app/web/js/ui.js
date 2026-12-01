@@ -9,6 +9,7 @@ import { live, loadReal, watch, act, where, meta, refreshNow, onSnapshot, plotOf
 import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, markAllRead, switchRecent, endSwitch, toggleSplit, start as startSession } from './workspace.js';
 import { initFinder, openPalette, openAddProject } from './finder.js';
 import { agentIcon, agentName, stateIcon } from './agents.js';
+import { confirmAction } from './confirm.js';
 import { taskRow, addField, taskClick, taskSubmit, openTasks, doneTasks, autoAnalyze, setAutoAnalyze } from './tasks.js';
 import { cv, stage, resize, fit, frameTo, stepZoom, glide, toW, draw, edgeMarkers, placeTip, minimap, mmJump, hitAgent, hitArea, DIAM } from './render.js';
 
@@ -379,7 +380,8 @@ pProj.addEventListener('click', async (e) => {
   const pn = e.target.closest('[data-pnew]'); if (pn) { openProject(pn.dataset.pnew); return; }
   const pt = e.target.closest('[data-pterm]'); if (pt) { const t = meta.sessions.find((x) => x.project === pt.dataset.pterm && x.agent === 'terminal' && x.live); if (t) openSession(t.id); else startSession(pt.dataset.pterm, 'terminal'); return; }
   const pr0 = e.target.closest('[data-premove]'); if (pr0) {
-    if (pr0.dataset.armed !== '1') { pr0.dataset.armed = '1'; pr0.textContent = 'confirm: remove'; pr0.classList.add('is-armed'); setTimeout(() => { if (pr0.isConnected) { pr0.dataset.armed = ''; pr0.textContent = 'remove project'; pr0.classList.remove('is-armed'); } }, 3000); return; }
+    const p0 = meta.projects.find((x) => x.id === pr0.dataset.premove);
+    if (!(await confirmAction({ title: 'remove ' + (p0 ? p0.name : 'this project') + '?', body: 'Overview forgets this project and its ended sessions. Nothing changes in its folder.', action: 'remove project' }))) return;
     const r = await act('project_remove', null, { id: pr0.dataset.premove }); toast(r.ok ? 'Project removed. Nothing changed in its folder.' : r.error); if (r.ok) { openProj = null; await refreshNow(); } return;
   }
   if (sessionClick(e, renderProjects)) return;
@@ -392,7 +394,7 @@ function sessionClick(e, rerender) {
   const g = e.target.closest('[data-go]'); if (g) { go(g.getAttribute('data-go')); return true; }
   const tf = e.target.closest('[data-taskfrom]'); if (tf) { taskFrom(byId(tf.getAttribute('data-taskfrom'))); return true; }
   const d = e.target.closest('[data-dir]'); if (d) { const id = d.getAttribute('data-dir'); if (live) revealFolder(id); else toast('Prototype: would open ~/code/' + byId(id).plot + ' in Finder'); return true; }
-  const c = e.target.closest('[data-close]'); if (c) { const id = c.getAttribute('data-close'); if (armed(c, [id])) closeIds([id]); return true; }
+  const c = e.target.closest('[data-close]'); if (c) { const id = c.getAttribute('data-close'); confirmEnd([id]).then((yes) => yes && closeIds([id])); return true; }
   if (e.target.closest('button')) return false;
   const x = e.target.closest('[data-x]'); if (!x) return false;
   const id = x.getAttribute('data-x'); openId = openId === id ? null : id; rerender(); if (openId) locate(id); else select(null);
@@ -447,13 +449,15 @@ function revealMachine(hid) {
 function clearReveal() { select(null); openInfo(null); if (openId || openProj) { openId = null; openProj = null; renderToday(); renderProjects(); } }
 
 // close: an open session's agent process ends (only when it is not working), and it leaves Overview; the transcript stays, so resume still works
-// a destructive click asks once: the button turns into "confirm" for 3 seconds
-function armed(btn, ids) {
-  const ends = ids.some((id) => { const x = byId(id); return x && x.run; });
-  if (!ends || btn.dataset.armed === '1') return true;
-  btn.dataset.armed = '1'; const was = btn.textContent; btn.textContent = ids.length > 1 ? 'confirm: end ' + ids.filter((id) => byId(id) && byId(id).run).length + ' agents' : 'confirm: end the agent';
-  btn.classList.add('is-armed'); setTimeout(() => { if (btn.isConnected) { btn.dataset.armed = ''; btn.textContent = was; btn.classList.remove('is-armed'); } }, 3000);
-  return false;
+// ending a running agent asks first, in the confirm dialog; one that is not running just leaves
+function confirmEnd(ids) {
+  const n = ids.filter((id) => { const x = byId(id); return x && x.run; }).length;
+  if (!n) return Promise.resolve(true);
+  return confirmAction({
+    title: n > 1 ? 'end ' + n + ' agents?' : 'end the agent?',
+    body: (n > 1 ? 'They stop now.' : 'It stops now.') + ' The transcript stays, so you can resume later.',
+    action: n > 1 ? 'end ' + n + ' agents' : 'end the agent',
+  });
 }
 async function closeIds(ids) {
   const list = ids.map((id) => byId(id)).filter(Boolean); if (!list.length) return;
@@ -472,7 +476,7 @@ async function closeIds(ids) {
 pBrief.addEventListener('click', (e) => {
   const stop = () => e.stopImmediatePropagation();
   const wz = e.target.closest('[data-wizard]'); if (wz) { if (wz.dataset.wizard) openProject(wz.dataset.wizard); else openAddProject(); stop(); return; }
-  const ca = e.target.closest('[data-closeall]'); if (ca) { const ids = G.S.filter((s) => s.state === ca.getAttribute('data-closeall')).map((s) => s.id); if (armed(ca, ids)) closeIds(ids); stop(); return; }
+  const ca = e.target.closest('[data-closeall]'); if (ca) { const ids = G.S.filter((s) => s.state === ca.getAttribute('data-closeall')).map((s) => s.id); confirmEnd(ids).then((yes) => yes && closeIds(ids)); stop(); return; }
   const rs = e.target.closest('[data-restore-m]'); if (rs) { restoreClosed(); stop(); return; }
   const sh = e.target.closest('[data-shut]'); if (sh) { const k = sh.getAttribute('data-shut'); toggleGroup(sh, k); stop(); return; }
   const jp = e.target.closest('[data-jump]'); if (jp) { const k = jp.getAttribute('data-jump'); if (SHUT[k]) { SHUT[k] = false; renderToday(); } show(document.getElementById('g-' + k)); stop(); return; }
@@ -670,12 +674,13 @@ setEl.addEventListener('click', async (e) => {
   const ha = e.target.closest('[data-hadd]'); if (ha) { addMachine(ha.getAttribute('data-hadd')); return; }
   const rn = e.target.closest('[data-mrename]'); if (rn) { const a = rn.getAttribute('data-mrename'); if (renaming === a) setEl.querySelector('[data-mrenameform]').requestSubmit(); else { renaming = a; renderSettings(); } return; }
   const ar = e.target.closest('[data-accremove]'); if (ar) {
-    if (ar.dataset.armed !== '1') { ar.dataset.armed = '1'; ar.textContent = 'confirm remove'; ar.classList.add('is-armed'); setTimeout(() => { if (ar.isConnected) { ar.dataset.armed = ''; ar.textContent = 'remove'; ar.classList.remove('is-armed'); } }, 3000); return; }
+    const acc = (meta.accounts || []).find((a) => a.id === ar.dataset.accremove);
+    if (!(await confirmAction({ title: 'remove ' + (acc ? acc.name : 'this account') + '?', body: 'Overview forgets this account. Its login stays on disk, so nobody is logged out.', action: 'remove account' }))) return;
     const r = await act('account_remove', null, { id: ar.dataset.accremove }); if (!r.ok) toast(r.error); await refreshNow(); renderSettings(); return;
   }
   const rm = e.target.closest('[data-mremove]'); if (rm) {
     const a = rm.getAttribute('data-mremove');
-    if (rm.dataset.armed !== '1') { rm.dataset.armed = '1'; rm.textContent = 'confirm remove'; rm.classList.add('is-armed'); setTimeout(() => { if (rm.isConnected) { rm.dataset.armed = ''; rm.textContent = 'remove'; rm.classList.remove('is-armed'); } }, 3000); return; }
+    if (!(await confirmAction({ title: 'remove ' + a + '?', body: 'Overview stops reaching this machine. Nothing changes on it.', action: 'remove machine' }))) return;
     if (!live) { toast('Prototype: would remove ' + a); return; }
     const r = await act('machine_remove', null, { alias: a }); toast(r.ok ? 'Removed ' + a + '. Nothing changed on it.' : r.error); if (r.ok) await refreshNow(G, null, rebuild); renderSettings();
   }
