@@ -55,7 +55,7 @@ function mapAll(snap) {
 
 function setMeta(snap) {
   HOME = snap.home || '';
-  Object.assign(meta, { version: snap.version || '', host: snap.host || '', machines: snap.machines || [], projects: snap.projects || [], sessions: snap.sessions || [], tasks: snap.tasks || [], journey: snap.journey || [], briefs: snap.briefs || {}, llm: snap.llm || null });
+  Object.assign(meta, { version: snap.version || '', host: snap.host || '', machines: snap.machines || [], projects: snap.projects || [], sessions: snap.sessions || [], tasks: snap.tasks || [], journey: snap.journey || [], briefs: snap.briefs || {}, llm: snap.llm || null, accounts: snap.accounts || [] });
 }
 
 // replaces the sample data in place (the map's modules read these arrays)
