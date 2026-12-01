@@ -102,14 +102,10 @@ fn dir_of(root: &Path, id: &str) -> Result<PathBuf, String> {
 }
 
 fn load(dir: &Path) -> Option<Meta> {
-    serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).ok()?).ok()
+    crate::store::read(&dir.join("meta.json"))
 }
 fn save(dir: &Path, m: &Meta) -> Result<(), String> {
-    std::fs::write(
-        dir.join("meta.json"),
-        serde_json::to_string_pretty(m).unwrap(),
-    )
-    .map_err(|e| e.to_string())
+    crate::store::write(&dir.join("meta.json"), m)
 }
 fn is_live(dir: &Path) -> bool {
     hold::socket(dir).exists() && !hold::exit_file(dir).exists()

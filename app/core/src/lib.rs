@@ -8,6 +8,7 @@ pub mod model;
 pub mod owned;
 pub mod procs;
 pub mod sources;
+pub mod store;
 pub mod summary;
 pub mod tail;
 pub mod tasks;
