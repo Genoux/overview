@@ -100,6 +100,12 @@ function terminalFor(id) {
       if (e.type === 'keydown') type('\x1b\r');
       return false;
     }
+    // Ctrl+Shift+V pastes, as in other Linux terminals: xterm.js has no paste key of its own, and Ctrl+V is the
+    // shell's (insert the next key literally)
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'v') {
+      if (e.type === 'keydown') pasteClipboard(term);
+      return false;
+    }
     return !(e.ctrlKey && e.shiftKey && /^[ktwpd\d]$/i.test(e.key)) && !(e.ctrlKey && /^(Page(Up|Down)|Tab)$/.test(e.key));
   });
   term.onData(type); term.onBinary(type);
@@ -140,6 +146,23 @@ export function openProject(pid, tab) {
 export function openSession(id) { const s = session(id); if (s) openProject(s.project, id); }
 export function showOverview() { view.project = null; render(); hooks.showOverview(); }
 function showTab(tab) { if (!view.project) return; place(view.project, tab); view.tab[view.project] = tab; markRead(tab); visit(tab); render(); focusTab(); }
+
+/* ---------------- images into an agent: by their path, which Claude Code attaches ---------------- */
+const quotePath = (path) => (/^[\w@%+=:,./-]+$/.test(path) ? path : "'" + path.replace(/'/g, "'\\''") + "'");
+function giveFiles(paths) {
+  const s = session(activeTab()); if (!s || !s.live || !paths.length) return;
+  if (project(s.project).machine !== 'local') { hooks.toast('Files go to sessions on this computer only'); return; }
+  tauri.invoke('input', { id: s.id, data: paths.map(quotePath).join(' ') + ' ' }).catch(() => {});
+  const t = terms.get(s.id); if (t) t.term.focus();
+}
+/** The clipboard into a terminal: text is pasted; an image alone is saved and goes in as its path. */
+async function pasteClipboard(term) {
+  const r = await act('clipboard_paste');
+  if (!r.ok) { hooks.toast('Could not read the clipboard: ' + r.error); return; }
+  if (r.value.kind === 'text') term.paste(r.value.text);
+  else if (r.value.kind === 'image') giveFiles([r.value.path]);
+}
+const base64Of = (blob) => new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = fail; r.readAsDataURL(blob); });
 
 /* ---------------- split: two of a project's running sessions side by side ---------------- */
 // a pair keeps its two places, [left, right], while the focus moves between them; showing a session that is not in
@@ -540,6 +563,16 @@ export function initWorkspace(h) {
     if (a === 'resume') resumeSession(s);
   });
   new ResizeObserver(() => fitNow()).observe($('terms'));
+  // a file dropped on the window goes to the focused session as its path (Tauri hands over the dropped paths)
+  if (window.__TAURI__ && window.__TAURI__.event) window.__TAURI__.event.listen('tauri://drag-drop', (e) => giveFiles((e.payload && e.payload.paths) || []));
+  // a pasted image has no path: it is saved first. Text, and an image that comes with text, paste as usual
+  $('terms').addEventListener('paste', async (e) => {
+    const data = e.clipboardData, item = data && [...data.items].find((i) => i.kind === 'file' && i.type.startsWith('image/'));
+    if (!item || data.getData('text/plain')) return;
+    e.preventDefault(); e.stopPropagation();
+    const r = await act('paste_image', null, { data: await base64Of(item.getAsFile()) });
+    if (r.ok) giveFiles([r.value]); else hooks.toast(r.error);
+  }, true);
   // in a split, clicking into a pane moves the focus there; its tab becomes the current one
   $('terms').addEventListener('mousedown', (e) => {
     const el = e.target.closest('.term'), id = el && el.dataset.session;
