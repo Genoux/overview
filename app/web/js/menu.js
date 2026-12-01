@@ -1,6 +1,8 @@
 // One menu of actions for the whole app, opened by a right-click or a ⋯ button. An item is
 // { label, icon, run, danger, disabled, confirm, key }; '-' splits groups; a falsy item is left out. An item with `confirm`
-// asks for a second click, showing that text, before it runs; one with `key` also runs on that key while the menu is open.
+// ({ title, body, action }) asks in the confirm dialog before it runs; one with `key` also runs on that key while the menu
+// is open.
+import { confirmAction } from './confirm.js';
 const svg = (body) => '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
 export const MENU_ICON = {
   branch: svg('<circle cx="3.5" cy="2.8" r="1.3"/><circle cx="3.5" cy="9.2" r="1.3"/><circle cx="8.5" cy="4.2" r="1.3"/><path d="M3.5 4.1v3.8M8.5 5.5c0 2-5 1.4-5 2.4"/>'),
@@ -48,13 +50,14 @@ export function menuAt(e, items) { e.preventDefault(); openMenu({ x: e.clientX, 
 
 el.addEventListener('click', (e) => {
   const b = e.target.closest('[data-i]'), it = b && shown[+b.dataset.i]; if (!it || it.disabled) return;
-  if (it.confirm && b.dataset.armed !== '1') { b.dataset.armed = '1'; b.querySelector('span').textContent = it.confirm; return; }
-  closeMenu(); it.run();
+  choose(it);
 });
+/** Runs an item, after the confirm dialog when it has one: the same path for a click and for its key. */
+async function choose(it) { closeMenu(); if (!it.confirm || (await confirmAction(it.confirm))) it.run(); }
 el.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); closeMenu(); return; }
   const keyed = shown.findIndex((it) => it && it !== '-' && it.key === e.key && !it.disabled);
-  if (keyed >= 0) { e.preventDefault(); const it = shown[keyed]; closeMenu(); it.run(); return; }
+  if (keyed >= 0) { e.preventDefault(); choose(shown[keyed]); return; }
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
   e.preventDefault();
   const all = [...el.querySelectorAll('button:not(:disabled)')], i = all.indexOf(document.activeElement);

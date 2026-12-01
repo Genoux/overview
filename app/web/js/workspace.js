@@ -394,7 +394,7 @@ function projectActions(pid, at) {
     p.machine === 'local' && { label: 'show folder', icon: MENU_ICON.folder, run: async () => { const r = await act('project_reveal', null, { id: pid }); if (!r.ok) hooks.toast(r.error); } },
     { label: 'tasks and summary', icon: MENU_ICON.tasks, run: () => { openProject(pid); togglePanel(true); } },
     '-',
-    { label: 'remove project', icon: MENU_ICON.remove, danger: true, confirm: 'click again to remove', run: () => removeProject(pid) },
+    { label: 'remove project', icon: MENU_ICON.remove, danger: true, confirm: { title: 'remove ' + p.name + '?', body: 'Overview forgets this project and its ended sessions. Nothing changes in its folder.', action: 'remove project' }, run: () => removeProject(pid) },
   ];
 }
 async function removeProject(pid) {
