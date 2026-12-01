@@ -700,6 +700,36 @@ fn open_url(url: String) -> Result<(), String> {
     open_externally(&url)
 }
 
+/// A desktop notification through the system's own tool, so the app needs no notification library or permission
+/// prompt: libnotify's `notify-send` on Linux, `osascript` on macOS.
+#[tauri::command(async)]
+fn notify(title: String, body: String) -> Result<(), String> {
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = overview_core::procs::program("osascript");
+        c.args([
+            "-e",
+            &format!(
+                "display notification {} with title {}",
+                applescript_text(&body),
+                applescript_text(&title)
+            ),
+        ]);
+        c
+    } else {
+        let mut c = overview_core::procs::program("notify-send");
+        c.args(["--app-name=Overview", "--", &title, &body]);
+        c
+    };
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// An AppleScript string literal: the body can hold a model's summary, which must not end the string early.
+fn applescript_text(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 /// Hands a folder or a link to the desktop's own opener (file manager, browser).
 fn open_externally(target: &str) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") {
@@ -1150,6 +1180,7 @@ fn main() {
             project_remove,
             project_reveal,
             open_url,
+            notify,
             project_rename,
             project_analyze,
             start,
@@ -1164,4 +1195,22 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("Overview failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notification_cannot_break_out_of_its_applescript_string() {
+        assert_eq!(applescript_text("plain"), "\"plain\"");
+        assert_eq!(
+            applescript_text(r#"say "hi" \ then"#),
+            r#""say \"hi\" \\ then""#
+        );
+        assert_eq!(
+            applescript_text("\" & do shell script \"x"),
+            r#""\" & do shell script \"x""#
+        );
+    }
 }

@@ -59,6 +59,10 @@ const stateOf = (s) => (!s.live ? 'ended' : needs(s) ? 'wait' : s.state);
 /** An agent that stopped on something for the owner (a question, a finished or failed turn) they have not looked at. */
 const unread = (s) => s.agent !== 'terminal' && s.live && (seen[s.id] === UNREAD || (['wait', 'done', 'err'].includes(stateOf(s)) && s.updated > (seen[s.id] || 0)));
 const markRead = (id) => { const s = session(id); if (s && seen[id] !== s.updated) { seen[id] = s.updated; saveSeen(); } };
+export function markAllRead() {
+  for (const s of meta.sessions) if (s.agent !== 'terminal') seen[s.id] = s.updated;
+  saveSeen(); render();
+}
 const titleOf = (s) => (s.agent === 'terminal' ? 'terminal' : clip((s.summary && s.summary.title) || s.title || agentName(s.agent), 60));
 const placeOf = (p) => (p.machine === 'local' ? where(p.path) : p.machine + ':' + p.path);
 
@@ -501,6 +505,9 @@ function announce() {
     const who = agentName(s.agent) + (p ? ' in ' + p.name : '');
     const text = st === 'wait' ? '◆ ' + who + ' needs you: ' + clip(needs(s), 80) : st === 'done' ? '✓ ' + who + ' finished' + (s.summary && s.summary.title ? ': ' + clip(s.summary.title, 60) : '') : st === 'err' ? '✗ ' + who + ' failed' : st === 'ended' ? '○ ' + who + ' ended' : '';
     if (text) { toastFor = id; hooks.toast(text + '  · open'); }
+    // a toast is only seen inside the window: when the owner is elsewhere, the desktop tells them instead
+    const desktop = { wait: [who + ' needs you', needs(s)], done: [who + ' finished', (s.summary && s.summary.title) || ''], err: [who + ' failed', ''] }[st];
+    if (desktop && !document.hasFocus()) act('notify', null, { title: desktop[0], body: clip(desktop[1], 140) });
   }
   lastStates = now;
 }
