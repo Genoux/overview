@@ -26,7 +26,7 @@ export function fuzzy(query, text) {
 }
 const marked = (text, at) => { const set = new Set(at); return [...text].map((c, i) => (set.has(i) ? '<mark>' + esc(c) + '</mark>' : esc(c))).join(''); };
 
-let hooks = { toast: () => {}, openProject: () => {}, openSession: () => {}, start: async () => null, showOverview: () => {}, openSettings: () => {}, addMachine: () => {}, addTask: () => {}, markAllRead: () => {} };
+let hooks = { toast: () => {}, openProject: () => {}, openSession: () => {}, start: async () => null, showOverview: () => {}, openSettings: () => {}, addMachine: () => {}, addTask: () => {}, markAllRead: () => {}, toggleSplit: () => {} };
 
 /** Mounts an overlay with its scrim and remembers what had focus; the returned function closes it and gives focus back. */
 function mount(overlay, backdrop) {
@@ -60,6 +60,7 @@ function renderPalette() {
     { label: 'Tasks', run: () => hooks.showOverview('tasks') },
     { label: 'Settings', run: () => hooks.openSettings() },
     { label: 'Mark all as read', run: () => hooks.markAllRead() },
+    { label: 'Split or unsplit the project', run: () => hooks.toggleSplit() },
   ];
   const scored = (arr, text) => arr.map((x) => ({ x, m: fuzzy(q, text(x)) })).filter((r) => r.m).sort((a, b) => b.m.score - a.m.score);
   const name = (s) => { const p = meta.projects.find((x) => x.id === s.project); return (p ? p.name + ' · ' : '') + (s.agent === 'terminal' ? 'terminal' : (s.summary && s.summary.title) || s.title || agentName(s.agent)); };
