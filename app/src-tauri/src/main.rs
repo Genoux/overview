@@ -465,15 +465,38 @@ fn agents(machine: String) -> Result<Vec<String>, String> {
 #[tauri::command(async)]
 fn project_add(app: tauri::AppHandle, machine: String, path: String) -> Result<Project, String> {
     let path = machines::browse(&machine, &path)?.path;
-    let mut all: Vec<Project> = load(&app, "projects.json");
-    if let Some(p) = all.iter().find(|p| p.machine == machine && p.path == path) {
-        return Ok(p.clone());
-    }
     let name = path
         .rsplit('/')
         .find(|x| !x.is_empty())
         .unwrap_or("/")
         .to_string();
+    insert_project(&app, machine, path, name)
+}
+
+/// Adds a git worktree for `branch` beside a project's checkout and makes it a project of its own.
+#[tauri::command(async)]
+fn worktree_add(app: tauri::AppHandle, id: String, branch: String) -> Result<Project, String> {
+    let p = project(&app, &id)?;
+    let path = machines::add_worktree(&p.machine, &p.path, branch.trim())?;
+    insert_project(
+        &app,
+        p.machine,
+        path,
+        format!("{} · {}", p.name, branch.trim()),
+    )
+}
+
+/// The project at `path` on `machine`: the one already there, or a new one named `name`.
+fn insert_project(
+    app: &tauri::AppHandle,
+    machine: String,
+    path: String,
+    name: String,
+) -> Result<Project, String> {
+    let mut all: Vec<Project> = load(app, "projects.json");
+    if let Some(p) = all.iter().find(|p| p.machine == machine && p.path == path) {
+        return Ok(p.clone());
+    }
     let p = Project {
         id: owned::new_id().map_err(|e| e.to_string())?,
         name,
@@ -481,7 +504,7 @@ fn project_add(app: tauri::AppHandle, machine: String, path: String) -> Result<P
         path,
     };
     all.push(p.clone());
-    store(&app, "projects.json", &all)?;
+    store(app, "projects.json", &all)?;
     Ok(p)
 }
 
@@ -1272,6 +1295,7 @@ fn main() {
             agents,
             project_add,
             project_import_orca,
+            worktree_add,
             account_add,
             account_remove,
             project_remove,

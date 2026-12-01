@@ -242,6 +242,7 @@ function renderSide() {
       (renaming === p.id ? '<input class="sg-input sg-input--edit" id="sp-rename" value="' + esc(p.name) + '" aria-label="Project name" maxlength="60">' : '<span class="sg-nav__label">' + esc(p.name) + '</span>') +
       (p.machine !== 'local' ? '<span class="sg-nav__meta">' + esc(machineName(p.machine)) + '</span>' : '') + (waits ? stateIcon('wait') : '') +
       '<span class="sg-nav__actions">' + action('data-more="' + p.id + '"', 'Project menu', ICON.more) + action('data-plus="' + p.id + '"', 'New terminal or agent', MENU_ICON.agent) + '</span></div>';
+    if (worktreeFor === p.id) h += '<div class="sg-nav__children"><div class="sg-nav__item">' + MENU_ICON.branch + '<input class="sg-input sg-input--edit" id="sp-worktree" placeholder="branch for the worktree" aria-label="Branch for the new worktree" maxlength="100" spellcheck="false"></div></div>';
     if (!shut && mine.length) h += '<div class="sg-nav__children">' + mine.map((s) => '<div class="sg-nav__item' + (s.live ? '' : ' is-ended') + (unread(s) ? ' is-unread' : '') + '" data-session="' + s.id + '" role="link" tabindex="0"' + current(isOpen && activeTab() === s.id) + '>' +
       agentIcon(s.agent) + '<span class="sg-nav__label">' + esc(titleOf(s)) + '</span>' + (pinned.has(s.id) ? '<span class="pin" title="Pinned">' + MENU_ICON.pin + '</span>' : '') +
       '<span class="sg-nav__meta">' + (s.live ? ago(s.updated) : 'ended') + '</span>' + glyphOf(s) + '</div>').join('') + '</div>';
@@ -250,6 +251,7 @@ function renderSide() {
   h += '</nav>';
   if (h !== sideHtml) { sideHtml = h; $('side').innerHTML = h; }
   const ri = $('sp-rename'); if (ri && document.activeElement !== ri) { ri.focus(); ri.select(); }
+  const wi = $('sp-worktree'); if (wi && document.activeElement !== wi) wi.focus();
 }
 let sideHtml = '', tabsHtml = '';
 /** A session's status glyph: an agent's state; a terminal shows one only once it has closed. */
@@ -357,12 +359,13 @@ function analyzeSoon(pid) {
 }
 
 /* ---------------- what a right-click (or ⋯) offers ---------------- */
-let renaming = null;
+let renaming = null, worktreeFor = null;
 function projectActions(pid, at) {
   const p = project(pid); if (!p) return [];
   return [
     { label: 'new terminal', icon: MENU_ICON.terminal, run: () => start(pid, 'terminal') },
     { label: 'new agent…', icon: MENU_ICON.agent, run: () => agentMenu(at, pid) },
+    { label: 'new worktree…', icon: MENU_ICON.branch, run: () => { worktreeFor = pid; renderSide(); } },
     '-',
     { label: 'rename', icon: MENU_ICON.rename, run: () => { renaming = pid; renderSide(); } },
     p.machine === 'local' && { label: 'show folder', icon: MENU_ICON.folder, run: async () => { const r = await act('project_reveal', null, { id: pid }); if (!r.ok) hooks.toast(r.error); } },
@@ -489,6 +492,16 @@ export function initWorkspace(h) {
   };
   side.addEventListener('keydown', (e) => { if (e.target.id === 'sp-rename' && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); e.stopPropagation(); saveName(e.target, e.key === 'Enter'); } }, true);
   side.addEventListener('focusout', (e) => { if (e.target.id === 'sp-rename' && renaming) saveName(e.target, true); });
+  // a worktree is a git branch checked out in <project>/.wt/<branch>: it becomes a project of its own, opened on a terminal
+  const addWorktree = async (input, ok) => {
+    const pid = worktreeFor, branch = input.value.trim(); worktreeFor = null; renderSide();
+    if (!ok || !branch || !pid) return;
+    const r = await act('worktree_add', null, { id: pid, branch });
+    if (!r.ok) { hooks.toast(r.error); return; }
+    await refreshNow(); await start(r.value.id, 'terminal');
+  };
+  side.addEventListener('keydown', (e) => { if (e.target.id === 'sp-worktree' && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); e.stopPropagation(); addWorktree(e.target, e.key === 'Enter'); } }, true);
+  side.addEventListener('focusout', (e) => { if (e.target.id === 'sp-worktree' && worktreeFor) { worktreeFor = null; renderSide(); } });
   side.addEventListener('keydown', (e) => { if (e.key !== 'Enter' && e.key !== ' ') return; const el = e.target.closest('[data-session], [data-project]'); if (!el || e.target.closest('button')) return; e.preventDefault(); el.click(); });
   $('ptabs').addEventListener('click', (e) => {
     const x = e.target.closest('[data-close]'); if (x) { e.stopPropagation(); closeSession(x.dataset.close); return; }

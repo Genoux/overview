@@ -146,6 +146,44 @@ fn parse_listing(out: &str) -> Result<Listing, String> {
     Ok(Listing { path, dirs })
 }
 
+/// A branch name git takes and no shell reads anything into: letters, digits and `. _ - /`, not starting with `-`, `.`
+/// or `/`, not ending with `/` or `.`, no `..`.
+pub fn valid_branch(branch: &str) -> bool {
+    !branch.is_empty()
+        && branch.len() <= 100
+        && !branch.starts_with(['-', '.', '/'])
+        && !branch.ends_with(['/', '.'])
+        && !branch.contains("..")
+        && branch
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
+}
+
+/// Adds a git worktree for `branch` at `<repo>/.wt/<branch>` (slashes become dashes) on `machine`: the branch is
+/// checked out if it exists, created from the current commit if not. `.wt/` goes into the repository's own
+/// `info/exclude`, never into a tracked file, so the main checkout does not list it as untracked. Returns the folder.
+pub fn add_worktree(machine: &str, repo: &str, branch: &str) -> Result<String, String> {
+    if !valid_branch(branch) {
+        return Err(format!("not a branch name: {branch}"));
+    }
+    let (b, f) = (sh_quote(branch), sh_quote(&branch.replace('/', "-")));
+    let script = format!(
+        "set -e\ncd {repo}\n\
+         if git show-ref --verify --quiet refs/heads/{b}; then git worktree add .wt/{f} {b} >&2; else git worktree add -b {b} .wt/{f} >&2; fi\n\
+         x=\"$(git rev-parse --git-common-dir)/info/exclude\"; mkdir -p \"$(dirname \"$x\")\"\n\
+         grep -qxF '.wt/' \"$x\" 2>/dev/null || echo '.wt/' >> \"$x\"\n\
+         cd .wt/{f} && pwd\n",
+        repo = cd_target(repo),
+    );
+    let out = run(machine, &script, Duration::from_secs(30))?;
+    out.lines()
+        .last()
+        .map(str::trim)
+        .filter(|p| p.starts_with('/'))
+        .map(str::to_string)
+        .ok_or_else(|| "git gave no folder".into())
+}
+
 /// The agents the owner's own shell finds on `machine` (their login shell sets the PATH the agents live on).
 pub fn agents(machine: &str) -> Result<Vec<String>, String> {
     let script = format!(
@@ -262,6 +300,52 @@ mod tests {
             .unwrap()
             .dirs
             .is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn branch_names_are_checked_before_any_shell_sees_them() {
+        for ok in ["fix-login", "feat/csv-import", "v0.2", "a_b"] {
+            assert!(valid_branch(ok), "{ok}");
+        }
+        for bad in [
+            "", "-x", ".x", "/x", "x/", "x.", "a..b", "a b", "a;rm", "$(x)", "a'b",
+        ] {
+            assert!(!valid_branch(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_worktree_is_added_beside_the_checkout_and_kept_out_of_its_status() {
+        let dir = std::env::temp_dir().join(format!("ov-worktree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+
+        let path = add_worktree(LOCAL, &dir.to_string_lossy(), "feat/csv").unwrap();
+        assert!(path.ends_with(".wt/feat-csv"), "{path}");
+        assert!(Path::new(&path).join(".git").exists());
+        let status = std::process::Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(status.stdout.is_empty(), "the main checkout stays clean");
+        // an existing branch is checked out, not created again
+        git(&["branch", "fix"]);
+        assert!(add_worktree(LOCAL, &dir.to_string_lossy(), "fix").is_ok());
+        assert!(add_worktree(LOCAL, &dir.to_string_lossy(), "a;rm").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
