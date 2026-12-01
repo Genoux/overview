@@ -394,13 +394,27 @@ function projectActions(pid, at) {
     p.machine === 'local' && { label: 'show folder', icon: MENU_ICON.folder, run: async () => { const r = await act('project_reveal', null, { id: pid }); if (!r.ok) hooks.toast(r.error); } },
     { label: 'tasks and summary', icon: MENU_ICON.tasks, run: () => { openProject(pid); togglePanel(true); } },
     '-',
-    { label: 'remove project', icon: MENU_ICON.remove, danger: true, confirm: { title: 'remove ' + p.name + '?', body: 'Overview forgets this project and its ended sessions. Nothing changes in its folder.', action: 'remove project' }, run: () => removeProject(pid) },
+    { label: 'remove project', icon: MENU_ICON.remove, danger: true, confirm: removeQuestion(pid), run: () => removeProject(pid) },
   ];
 }
-async function removeProject(pid) {
+/** The confirm for removing a project: it says how many running sessions removing it ends. */
+export function removeQuestion(pid) {
+  const p = project(pid), running = sessionsOf(pid).filter((s) => s.live).length;
+  return {
+    title: 'Remove project',
+    body: 'This removes {name} from Overview' + (running ? ' and ends its ' + running + (running === 1 ? ' running session' : ' running sessions') : '') + '. Nothing changes in its folder.',
+    name: p ? p.name : 'this project',
+    action: running ? 'end and remove' : 'remove project',
+  };
+}
+export async function removeProject(pid) {
+  // the page resumes a session that stops while its tab shows: these stop because the owner asked, so they must not
+  // come back, and the project's view goes first. Measured 2026-12-01: without this a resumed terminal outlived its
+  // removed project.
+  for (const s of sessionsOf(pid)) endedByYou.add(s.id);
+  if (view.project === pid) { view.project = null; render(); }
   const r = await act('project_remove', null, { id: pid });
   if (!r.ok) { hooks.toast(r.error); return; }
-  if (view.project === pid) view.project = null;
   hooks.toast('Project removed. Nothing changed in its folder.'); await refreshNow(); render();
 }
 function sessionActions(id) {
