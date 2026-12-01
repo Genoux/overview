@@ -1,0 +1,16 @@
+/* Signal names these fonts but ships none; bundled so the app renders the same offline. Variable fonts from google/fonts, OFL. */
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("InstrumentSans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-stretch: 75% 100%;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("JetBrainsMono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: block;
+}
