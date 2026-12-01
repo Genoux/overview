@@ -159,8 +159,8 @@ export function cycle(step) { if (!view.project) return; const all = tabsOf(view
 export function showIndex(n) { if (!view.project) return; const all = tabsOf(view.project); if (all[n]) showTab(all[n]); }
 
 /** Starts `agent` (or a terminal) in a project and shows its tab. */
-export async function start(pid, agent) {
-  const r = await act('start', null, { projectId: pid, agent });
+export async function start(pid, agent, account) {
+  const r = await act('start', null, { projectId: pid, agent, account: account || null });
   if (!r.ok) { hooks.toast('Could not start ' + agentName(agent) + ': ' + r.error); return null; }
   await refreshNow();
   openProject(pid, r.value);
@@ -192,9 +192,12 @@ function agentsOn(machine) {
 /** The "+" menu: a terminal, then every agent, the ones not installed on the project's machine greyed out. */
 export async function agentMenu(at, pid) {
   const p = project(pid); if (!p) return;
-  const items = (list) => Object.keys(AGENTS).map((a, i) => {
+  // an agent's accounts follow it, on this computer only: a remote agent runs as that machine's own login
+  const accounts = (a) => (p.machine === 'local' ? (meta.accounts || []).filter((x) => x.agent === a) : []);
+  const items = (list) => Object.keys(AGENTS).flatMap((a, i) => {
     const off = a !== 'terminal' && Array.isArray(list) && !list.includes(a), checking = a !== 'terminal' && !list;
-    return { label: (a === 'terminal' ? 'open a terminal' : 'start ' + agentName(a)) + (off ? ' · not installed' : ''), icon: agentIcon(a), key: String(i + 1), disabled: off || checking, run: () => start(pid, a) };
+    const row = { label: (a === 'terminal' ? 'open a terminal' : 'start ' + agentName(a)) + (off ? ' · not installed' : ''), icon: agentIcon(a), key: String(i + 1), disabled: off || checking, run: () => start(pid, a) };
+    return [row, ...accounts(a).map((x) => ({ label: 'start ' + agentName(a) + ' · ' + x.name, icon: agentIcon(a), disabled: off || checking, run: () => start(pid, a, x.id) }))];
   });
   openMenu(at, items(null));
   const list = await agentsOn(p.machine);

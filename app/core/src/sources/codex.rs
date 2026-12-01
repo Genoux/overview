@@ -1,12 +1,13 @@
-//! Codex: "rollout" JSONL files in `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`.
+//! Codex: "rollout" JSONL files in `<home>/sessions/YYYY/MM/DD/rollout-*.jsonl`, where `<home>` is `~/.codex` or an
+//! account's `CODEX_HOME`.
 use crate::model::{clip, infer, project_of, wait_guessed, Ask, Pending, Seen, Session, State};
 use crate::tail::{first_lines, last_lines};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-pub fn files(home: &Path) -> Vec<PathBuf> {
+pub fn files(codex_home: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
-    let mut stack = vec![home.join(".codex/sessions")];
+    let mut stack = vec![codex_home.join("sessions")];
     while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else {
             continue;
