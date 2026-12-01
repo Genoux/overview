@@ -148,15 +148,19 @@ fn parse_listing(out: &str) -> Result<Listing, String> {
 
 /// The agents the owner's own shell finds on `machine` (their login shell sets the PATH the agents live on).
 pub fn agents(machine: &str) -> Result<Vec<String>, String> {
-    let names = AGENTS.join(" ");
     let script = format!(
         "\"${{SHELL:-sh}}\" -lic {} 2>/dev/null </dev/null\n",
-        sh_quote(&format!(
-            "for a in {names}; do command -v \"$a\" >/dev/null 2>&1 && echo \"@agent $a\"; done"
-        ))
+        sh_quote(&agents_probe())
     );
     let out = run(machine, &script, Duration::from_secs(15))?;
     Ok(found_agents(&out))
+}
+
+/// `if`, not `command -v … && echo`: the loop's status is its last command's, so a missing last agent would fail
+/// the whole probe and `run` would report it as a connection error.
+fn agents_probe() -> String {
+    let names = AGENTS.join(" ");
+    format!("for a in {names}; do if command -v \"$a\" >/dev/null 2>&1; then echo \"@agent $a\"; fi; done")
 }
 
 fn found_agents(out: &str) -> Vec<String> {
@@ -265,6 +269,27 @@ mod tests {
     fn only_known_agents_are_reported() {
         let out = "welcome!\n@agent codex\n@agent rm\n@agent claude\n";
         assert_eq!(found_agents(out), ["claude", "codex"]);
+    }
+
+    #[test]
+    fn a_missing_last_agent_does_not_fail_the_probe() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ov-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("claude");
+        std::fs::write(&fake, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &agents_probe()])
+            .env("PATH", &dir)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            found_agents(&String::from_utf8_lossy(&out.stdout)),
+            ["claude"]
+        );
     }
 
     #[test]
