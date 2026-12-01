@@ -3,6 +3,7 @@
 // asks for a second click, showing that text, before it runs; one with `key` also runs on that key while the menu is open.
 const svg = (body) => '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
 export const MENU_ICON = {
+  branch: svg('<circle cx="3.5" cy="2.8" r="1.3"/><circle cx="3.5" cy="9.2" r="1.3"/><circle cx="8.5" cy="4.2" r="1.3"/><path d="M3.5 4.1v3.8M8.5 5.5c0 2-5 1.4-5 2.4"/>'),
   terminal: svg('<path d="M2 3.5 4.5 6 2 8.5M6 8.5h4"/>'),
   agent: svg('<path d="M6 2.5v7M2.5 6h7"/>'),
   rename: svg('<path d="M7.5 2.5 9.5 4.5 4 10H2V8Z"/>'),
