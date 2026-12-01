@@ -3,12 +3,13 @@
 const $ = (id) => document.getElementById(id);
 let settle = null;
 
-/** Asks before `action`. Resolves true only if the owner chose it. */
-export function confirmAction({ title, body, action }) {
+/** Asks before `action`. `{name}` in `body` shows `name` in bold. Resolves true only if the owner chose it. */
+export function confirmAction({ title, body, name = '', action }) {
   if (settle) settle(false);
   const before = document.activeElement;
   $('confirm-title').textContent = title;
-  $('confirm-body').textContent = body;
+  const bold = document.createElement('b'); bold.textContent = name;
+  $('confirm-body').replaceChildren(...body.split('{name}').flatMap((part, i) => (i ? [bold.cloneNode(true), part] : [part])));
   $('confirm-yes').textContent = action;
   $('confirm-backdrop').hidden = false; $('confirm').hidden = false;
   $('confirm-no').focus();
