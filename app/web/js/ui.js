@@ -6,7 +6,7 @@ import { gene } from './creatures.js';
 import { buildWorld } from './world.js';
 import { body, simulate, settle, onStateChange, activity, resetLife } from './life.js';
 import { live, loadReal, watch, act, where, meta, refreshNow, onSnapshot, plotOf, projectByPlot } from './source.js';
-import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, markAllRead, switchRecent, endSwitch, toggleSplit, start as startSession } from './workspace.js';
+import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, markAllRead, switchRecent, endSwitch, toggleSplit, removeQuestion, removeProject, start as startSession } from './workspace.js';
 import { initFinder, openPalette, openAddProject } from './finder.js';
 import { agentIcon, agentName, stateIcon } from './agents.js';
 import { confirmAction } from './confirm.js';
@@ -380,9 +380,8 @@ pProj.addEventListener('click', async (e) => {
   const pn = e.target.closest('[data-pnew]'); if (pn) { openProject(pn.dataset.pnew); return; }
   const pt = e.target.closest('[data-pterm]'); if (pt) { const t = meta.sessions.find((x) => x.project === pt.dataset.pterm && x.agent === 'terminal' && x.live); if (t) openSession(t.id); else startSession(pt.dataset.pterm, 'terminal'); return; }
   const pr0 = e.target.closest('[data-premove]'); if (pr0) {
-    const p0 = meta.projects.find((x) => x.id === pr0.dataset.premove);
-    if (!(await confirmAction({ title: 'remove ' + (p0 ? p0.name : 'this project') + '?', body: 'Overview forgets this project and its ended sessions. Nothing changes in its folder.', action: 'remove project' }))) return;
-    const r = await act('project_remove', null, { id: pr0.dataset.premove }); toast(r.ok ? 'Project removed. Nothing changed in its folder.' : r.error); if (r.ok) { openProj = null; await refreshNow(); } return;
+    if (!(await confirmAction(removeQuestion(pr0.dataset.premove)))) return;
+    openProj = null; await removeProject(pr0.dataset.premove); return;
   }
   if (sessionClick(e, renderProjects)) return;
   const sh = e.target.closest('[data-shut]'); if (sh) { const k = sh.getAttribute('data-shut'); toggleGroup(sh, k); return; }
@@ -454,7 +453,7 @@ function confirmEnd(ids) {
   const n = ids.filter((id) => { const x = byId(id); return x && x.run; }).length;
   if (!n) return Promise.resolve(true);
   return confirmAction({
-    title: n > 1 ? 'end ' + n + ' agents?' : 'end the agent?',
+    title: n > 1 ? 'End ' + n + ' agents' : 'End the agent',
     body: (n > 1 ? 'They stop now.' : 'It stops now.') + ' The transcript stays, so you can resume later.',
     action: n > 1 ? 'end ' + n + ' agents' : 'end the agent',
   });
@@ -675,12 +674,12 @@ setEl.addEventListener('click', async (e) => {
   const rn = e.target.closest('[data-mrename]'); if (rn) { const a = rn.getAttribute('data-mrename'); if (renaming === a) setEl.querySelector('[data-mrenameform]').requestSubmit(); else { renaming = a; renderSettings(); } return; }
   const ar = e.target.closest('[data-accremove]'); if (ar) {
     const acc = (meta.accounts || []).find((a) => a.id === ar.dataset.accremove);
-    if (!(await confirmAction({ title: 'remove ' + (acc ? acc.name : 'this account') + '?', body: 'Overview forgets this account. Its login stays on disk, so nobody is logged out.', action: 'remove account' }))) return;
+    if (!(await confirmAction({ title: 'Remove account', body: 'This removes {name} from Overview. Its login stays on disk, so nobody is logged out.', name: acc ? acc.name : 'this account', action: 'remove account' }))) return;
     const r = await act('account_remove', null, { id: ar.dataset.accremove }); if (!r.ok) toast(r.error); await refreshNow(); renderSettings(); return;
   }
   const rm = e.target.closest('[data-mremove]'); if (rm) {
     const a = rm.getAttribute('data-mremove');
-    if (!(await confirmAction({ title: 'remove ' + a + '?', body: 'Overview stops reaching this machine. Nothing changes on it.', action: 'remove machine' }))) return;
+    if (!(await confirmAction({ title: 'Remove machine', body: 'Overview stops reaching {name}. Nothing changes on it.', name: a, action: 'remove machine' }))) return;
     if (!live) { toast('Prototype: would remove ' + a); return; }
     const r = await act('machine_remove', null, { alias: a }); toast(r.ok ? 'Removed ' + a + '. Nothing changed on it.' : r.error); if (r.ok) await refreshNow(G, null, rebuild); renderSettings();
   }

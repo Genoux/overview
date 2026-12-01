@@ -1558,6 +1558,12 @@
   color: var(--sg-text-subtle);
 }
 .sg-dialog > .sg-lead { margin-top: var(--sg-space-8); }
+/* Confirm: one short question before a destructive action, as compact as a native one. A sentence-case heading, one
+   line of what happens (the thing it acts on in <b>), then the answers. */
+.sg-dialog.sg-dialog--confirm { width: min(var(--sg-size-dialog-sm), calc(100vw - 2 * var(--sg-space-16))); padding: var(--sg-space-16) var(--sg-space-20); }
+.sg-dialog__heading { margin: 0; font: var(--sg-type-title); color: var(--sg-text-primary); }
+.sg-dialog--confirm > .sg-lead { margin: var(--sg-space-6) 0 0; }
+.sg-dialog--confirm > .sg-lead b { font-weight: var(--sg-type-body-strong-weight); color: var(--sg-text-primary); }
 /* The answers, trailing: cancel first, the action last, so Enter's button sits under the hand. */
 .sg-dialog__actions { display: flex; justify-content: flex-end; gap: var(--sg-space-6); margin-top: var(--sg-space-16); }
 

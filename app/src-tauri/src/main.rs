@@ -535,7 +535,7 @@ fn project_import_orca(app: tauri::AppHandle) -> Result<usize, String> {
     Ok(added)
 }
 
-/// Removes a project and forgets its ended sessions. Refused while one of its sessions runs.
+/// Removes a project, ending its running sessions and forgetting them all; the page has said how many it ends.
 #[tauri::command(async)]
 fn project_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let root = sessions_dir(&app)?;
@@ -543,11 +543,8 @@ fn project_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
         .into_iter()
         .filter(|o| o.meta.project == id)
         .collect();
-    if mine.iter().any(|o| o.live) {
-        return Err("end its sessions first".into());
-    }
     for o in mine {
-        owned::forget(&root, &o.meta.id)?;
+        owned::close(&root, &o.meta.id)?;
     }
     with_journey(&app, |j| j.forget(&id))?;
     let mut all: Vec<Project> = load(&app, "projects.json");
