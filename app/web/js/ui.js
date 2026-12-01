@@ -6,7 +6,7 @@ import { gene } from './creatures.js';
 import { buildWorld } from './world.js';
 import { body, simulate, settle, onStateChange, activity, resetLife } from './life.js';
 import { live, loadReal, watch, act, where, meta, refreshNow, onSnapshot, plotOf, projectByPlot } from './source.js';
-import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, markAllRead, switchRecent, endSwitch, start as startSession } from './workspace.js';
+import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, markAllRead, switchRecent, endSwitch, toggleSplit, start as startSession } from './workspace.js';
 import { initFinder, openPalette, openAddProject } from './finder.js';
 import { agentIcon, agentName, stateIcon } from './agents.js';
 import { taskRow, addField, taskClick, taskSubmit, openTasks, doneTasks, autoAnalyze, setAutoAnalyze } from './tasks.js';
@@ -734,7 +734,7 @@ if (live) {
 // the Overview (today, tasks, the map) is what shows when no project is open
 const overview = (t) => { if (t) showTab(t); requestAnimationFrame(() => { resize(); updateWorkspace(); }); };
 initWorkspace({ toast, overviewTab: () => tab, showOverview: overview, addProject: () => openAddProject(), addTask: (s) => { showOverview(); taskFrom(byId(s.id) || { id: s.id, title: (s.summary && s.summary.title) || s.agent, plot: plotOf(s.project), sum: s.summary }); } });
-initFinder({ toast, openProject, openSession, start: startSession, showOverview: (t) => { showOverview(); overview(t); }, openSettings, addMachine: openAddMachine, markAllRead, addTask: () => { showOverview(); overview('tasks'); const i = pTasks.querySelector('.tk-add input'); if (i) i.focus(); } });
+initFinder({ toast, openProject, openSession, start: startSession, showOverview: (t) => { showOverview(); overview(t); }, openSettings, addMachine: openAddMachine, markAllRead, toggleSplit, addTask: () => { showOverview(); overview('tasks'); const i = pTasks.querySelector('.tk-add input'); if (i) i.focus(); } });
 onSnapshot(() => updateWorkspace());
 document.getElementById('search-btn').addEventListener('click', openPalette);
 document.addEventListener('keyup', (e) => { if (e.key === 'Control') endSwitch(); });
@@ -747,6 +747,7 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.shiftKey && k === 'n') { e.preventDefault(); openAddProject(); return; }
   if (e.ctrlKey && e.shiftKey && k === 'p') { e.preventDefault(); togglePanel(); return; }
   if (e.ctrlKey && e.shiftKey && k === 'w') { e.preventDefault(); closeActive(); return; }
+  if (e.ctrlKey && e.shiftKey && k === 'd') { e.preventDefault(); toggleSplit(); return; }
   if (e.ctrlKey && (e.key === 'PageDown' || e.key === 'PageUp')) { e.preventDefault(); cycle(e.key === 'PageDown' ? 1 : -1); return; }
   if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); switchRecent(e.shiftKey ? -1 : 1); return; }
   if (e.ctrlKey && e.shiftKey && /^Digit[1-9]$/.test(e.code)) { e.preventDefault(); showIndex(+e.code.slice(5) - 1); }
