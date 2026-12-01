@@ -9,6 +9,12 @@ and start the next one knowing where to begin.
 
 ![Overview showing agent sessions across three machines](.github/assets/screenshot.png)
 
+| | |
+|---|---|
+| ![A project's terminals and agents as tabs](.github/assets/workspace.png) | ![A project's summary and tasks](.github/assets/tasks.png) |
+| ![A project's journey, one line per checkpoint](.github/assets/journey.png) | ![One machine's island on the map](.github/assets/map.png) |
+| ![Searching projects, sessions and actions](.github/assets/finder.png) | |
+
 ## Install
 
 Download the latest build from [Releases](https://github.com/Genoux/overview/releases):
