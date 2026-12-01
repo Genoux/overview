@@ -1,12 +1,13 @@
-//! Claude Code: one JSONL file per session in `~/.claude/projects/<folder>/<session>.jsonl`.
+//! Claude Code: one JSONL file per session in `<config>/projects/<folder>/<session>.jsonl`, where `<config>` is
+//! `~/.claude` or an account's `CLAUDE_CONFIG_DIR`.
 use crate::model::{clip, infer, project_of, wait_guessed, Ask, Pending, Seen, Session, State};
 use crate::tail::{first_lines, last_lines};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-pub fn files(home: &Path) -> Vec<PathBuf> {
-    let root = home.join(".claude/projects");
+pub fn files(config: &Path) -> Vec<PathBuf> {
+    let root = config.join("projects");
     let Ok(dirs) = std::fs::read_dir(root) else {
         return vec![];
     };

@@ -8,7 +8,7 @@ import { body, simulate, settle, onStateChange, activity, resetLife } from './li
 import { live, loadReal, watch, act, where, meta, refreshNow, onSnapshot, plotOf, projectByPlot } from './source.js';
 import { initWorkspace, updateWorkspace, openProject, openSession, showOverview, cycle, showIndex, closeActive, newTerminal, togglePanel, markAllRead, switchRecent, endSwitch, start as startSession } from './workspace.js';
 import { initFinder, openPalette, openAddProject } from './finder.js';
-import { agentIcon, stateIcon } from './agents.js';
+import { agentIcon, agentName, stateIcon } from './agents.js';
 import { taskRow, addField, taskClick, taskSubmit, openTasks, doneTasks, autoAnalyze, setAutoAnalyze } from './tasks.js';
 import { cv, stage, resize, fit, frameTo, stepZoom, glide, toW, draw, edgeMarkers, placeTip, minimap, mmJump, hitAgent, hitArea, DIAM } from './render.js';
 
@@ -557,10 +557,11 @@ const CONNECTION_DOT = { connected: ' sg-dot--done', offline: ' sg-dot--err', co
 const STATUS_WORD = { connected: 'connected', connecting: 'connecting…', offline: 'offline' };
 const SET_ICON = {
   machines: SERVER,
+  accounts: '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="4.2" r="2.2" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M1.8 10.6c.6-2 2.2-3 4.2-3s3.6 1 4.2 3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>',
   ai: '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5 7.1 4.9 10.5 6 7.1 7.1 6 10.5 4.9 7.1 1.5 6 4.9 4.9Z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>',
   about: '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M6 5.5v3M6 3.6v.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>',
 };
-const SET_SECTIONS = { machines: 'Machines', ai: 'AI', about: 'About' };
+const SET_SECTIONS = { machines: 'Machines', accounts: 'Accounts', ai: 'AI', about: 'About' };
 let setSection = 'machines';
 /** A status word beside its glyph, in its colour: run, wait, done or err. */
 const said = (tone, word) => '<span class="said sg-tone-' + tone + '">' + stateIcon(tone, { label: false }) + word + '</span>';
@@ -580,6 +581,15 @@ function machinesSection() {
   }
   return setCard('Machines', 'Reached over ssh. Nothing is installed on them.',
     '<div class="mlist">' + rows + '</div><footer class="set-card__foot"><button class="sg-btn" type="button" data-madd="1">Add a machine</button></footer>');
+}
+function accountsSection() {
+  const list = meta.accounts || [];
+  const rows = list.map((a) => '<div class="sg-row">' + agentIcon(a.agent) + '<span class="sg-row__title">' + esc(a.name) + '</span><span class="sg-row__meta">' + esc(agentName(a.agent)) + '</span>' +
+    '<div class="sg-row__actions"><button class="sg-btn" type="button" data-accremove="' + esc(a.id) + '">remove</button></div></div>').join('');
+  return setCard('Accounts', 'Run Claude Code or Codex as another login. Each account keeps its own login, which the agent asks for the first time it starts as it; removing an account keeps that login on disk.',
+    '<div class="mlist">' + (rows || '<div class="sg-empty">No accounts: agents run as your usual login.</div>') + '</div>' +
+    '<form class="set-card__foot" data-accform="1"><input class="sg-input" name="name" placeholder="work" aria-label="Account name" maxlength="30" required>' +
+    '<button class="sg-btn" type="submit" name="agent" value="claude">add for Claude Code</button><button class="sg-btn" type="submit" name="agent" value="codex">add for Codex</button></form>');
 }
 function aiSection() {
   const l = meta.llm || {}, model = esc(l.model || 'openai/gpt-oss-120b'), base = esc(l.base_url || 'https://openrouter.ai/api/v1');
@@ -605,7 +615,7 @@ function aboutSection() {
     setRow('Agents', '', '<span class="set-value">Claude Code, Codex, Gemini CLI, opencode</span>'));
 }
 function renderSettings() {
-  const body = { machines: machinesSection, ai: aiSection, about: aboutSection }[setSection]();
+  const body = { machines: machinesSection, accounts: accountsSection, ai: aiSection, about: aboutSection }[setSection]();
   let h = '<div class="set-page"><nav class="sg-nav set-nav" aria-labelledby="set-title"><h2 class="sg-section-head" id="set-title"><span>settings</span><span class="sg-section-head__count">' + Object.keys(SET_SECTIONS).length + '</span></h2>' +
     Object.entries(SET_SECTIONS).map(([key, label]) => '<button type="button" class="sg-nav__item" data-setnav="' + key + '"' + (key === setSection ? ' aria-current="page"' : '') + '>' + SET_ICON[key] + '<span class="sg-nav__label">' + label + '</span></button>').join('') +
     '</nav><div class="set-main"><header class="set-h"><h2>' + SET_SECTIONS[setSection] + '</h2><button class="sg-tag sg-tag--button" type="button" data-sclose="1" aria-label="Close settings">Esc</button></header>' + body + '</div></div>';
@@ -659,6 +669,10 @@ setEl.addEventListener('click', async (e) => {
   if (e.target.closest('[data-llmtest]')) { const note = document.getElementById('llm-note'); note.innerHTML = stateIcon('run', { label: false }) + ' testing…'; const r = await act('llm_test'); note.innerHTML = r.ok ? said('done', 'it answers') : said('err', esc(r.error)); return; }
   const ha = e.target.closest('[data-hadd]'); if (ha) { addMachine(ha.getAttribute('data-hadd')); return; }
   const rn = e.target.closest('[data-mrename]'); if (rn) { const a = rn.getAttribute('data-mrename'); if (renaming === a) setEl.querySelector('[data-mrenameform]').requestSubmit(); else { renaming = a; renderSettings(); } return; }
+  const ar = e.target.closest('[data-accremove]'); if (ar) {
+    if (ar.dataset.armed !== '1') { ar.dataset.armed = '1'; ar.textContent = 'confirm remove'; ar.classList.add('is-armed'); setTimeout(() => { if (ar.isConnected) { ar.dataset.armed = ''; ar.textContent = 'remove'; ar.classList.remove('is-armed'); } }, 3000); return; }
+    const r = await act('account_remove', null, { id: ar.dataset.accremove }); if (!r.ok) toast(r.error); await refreshNow(); renderSettings(); return;
+  }
   const rm = e.target.closest('[data-mremove]'); if (rm) {
     const a = rm.getAttribute('data-mremove');
     if (rm.dataset.armed !== '1') { rm.dataset.armed = '1'; rm.textContent = 'confirm remove'; rm.classList.add('is-armed'); setTimeout(() => { if (rm.isConnected) { rm.dataset.armed = ''; rm.textContent = 'remove'; rm.classList.remove('is-armed'); } }, 3000); return; }
@@ -670,6 +684,11 @@ setEl.addEventListener('input', (e) => { if (e.target.id === 'maddi') { typedHos
 setEl.addEventListener('submit', async (e) => {
   e.preventDefault();
   const rf = e.target.closest('[data-mrenameform]'); if (rf) { const a = rf.getAttribute('data-mrenameform'), v = rf.querySelector('input').value.trim(); renaming = null; if (live && v) { const r = await act('machine_rename', null, { alias: a, name: v }); if (!r.ok) toast(r.error); await refreshNow(G, null, rebuild); } renderSettings(); return; }
+  const af = e.target.closest('[data-accform]'); if (af) {
+    const name = new FormData(af).get('name'), agent = e.submitter && e.submitter.value;
+    const r = await act('account_add', null, { agent, name }); if (!r.ok) { toast(r.error); return; }
+    await refreshNow(); renderSettings(); toast('Added ' + r.value.name + ' for ' + agentName(agent) + ' · start it from + to log in'); return;
+  }
   if (e.target.closest('[data-maddform]')) { const v = document.getElementById('maddi').value.trim(); if (v) { typedHost = v; addMachine(v); } }
   const lf = e.target.closest('[data-llm]'); if (lf) {
     const f = new FormData(lf), note = document.getElementById('llm-note'), withKey = !!f.get('key');
