@@ -50,6 +50,10 @@ pub struct Meta {
     pub agent_id: Option<String>,
     #[serde(default)]
     pub transcript: Option<String>,
+    /// The agent's own config folder when it runs as one of Overview's accounts (`CLAUDE_CONFIG_DIR`,
+    /// `CODEX_HOME`); its login and its transcripts live there instead of `~/.claude` or `~/.codex`.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// A session with what is known about it right now.
@@ -90,7 +94,7 @@ pub fn new_id() -> std::io::Result<String> {
 }
 
 /// Only Overview's own ids name a folder: never a path from the page.
-fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 fn dir_of(root: &Path, id: &str) -> Result<PathBuf, String> {
@@ -230,6 +234,9 @@ impl Launcher {
         if let Some(p) = &self.path {
             cmd.env("PATH", p);
         }
+        if let (Some(folder), Some(variable)) = (&m.account, account_variable(&m.agent)) {
+            cmd.env(variable, folder);
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("could not start the session: {e}"))?;
@@ -252,10 +259,20 @@ impl Launcher {
         Err("the session did not start within 5 seconds".into())
     }
 
-    /// Starts `agent` (or `TERMINAL`) in `project` as a new session.
-    pub fn start(&self, root: &Path, project: &Project, agent: &str) -> Result<Meta, String> {
+    /// Starts `agent` (or `TERMINAL`) in `project` as a new session, as `account` (an agent's config folder) when
+    /// given.
+    pub fn start(
+        &self,
+        root: &Path,
+        project: &Project,
+        agent: &str,
+        account: Option<&Path>,
+    ) -> Result<Meta, String> {
         if agent != TERMINAL && !machines::AGENTS.contains(&agent) {
             return Err(format!("unsupported agent: {agent}"));
+        }
+        if account.is_some() && (account_variable(agent).is_none() || project.machine != LOCAL) {
+            return Err("accounts are for Claude Code and Codex on this computer".into());
         }
         if project.machine == LOCAL && !Path::new(&project.path).is_dir() {
             return Err(format!("no such folder: {}", project.path));
@@ -270,6 +287,7 @@ impl Launcher {
             project: project.id.clone(),
             started: now(),
             transcript: None,
+            account: account.map(|a| a.to_string_lossy().into_owned()),
         };
         let dir = root.join(&m.id);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -448,19 +466,37 @@ fn read(m: &Meta, path: &Path, live: bool) -> Option<Session> {
     Some(s)
 }
 
+/// The variable that points an agent at another config folder, for the agents Overview runs as accounts.
+fn account_variable(agent: &str) -> Option<&'static str> {
+    match agent {
+        "claude" => Some("CLAUDE_CONFIG_DIR"),
+        "codex" => Some("CODEX_HOME"),
+        _ => None,
+    }
+}
+
+/// The agent's config folder for `m`: its account's, or the agent's default in the owner's home.
+fn config_folder(home: &Path, m: &Meta) -> PathBuf {
+    match &m.account {
+        Some(folder) => PathBuf::from(folder),
+        None if m.agent == "codex" => home.join(".codex"),
+        None => home.join(".claude"),
+    }
+}
+
 /// The agent's transcript for `m`: Claude Code's is named after the id Overview gave it; Codex's is the first one in
 /// the session's folder written after it started that no other session has claimed.
 fn find_transcript(home: &Path, m: &Meta, claimed: &[String]) -> Option<(String, String)> {
     match m.agent.as_str() {
         "claude" => {
             let name = format!("{}.jsonl", m.id);
-            sources::claude::files(home)
+            sources::claude::files(&config_folder(home, m))
                 .into_iter()
                 .find(|f| f.file_name().is_some_and(|n| n.to_string_lossy() == name))
                 .map(|f| (m.id.clone(), f.to_string_lossy().into_owned()))
         }
         "codex" => {
-            let mut files: Vec<PathBuf> = sources::codex::files(home)
+            let mut files: Vec<PathBuf> = sources::codex::files(&config_folder(home, m))
                 .into_iter()
                 .filter(|f| {
                     std::fs::metadata(f)
@@ -505,7 +541,52 @@ mod tests {
             started: 0,
             agent_id: None,
             transcript: None,
+            account: None,
         }
+    }
+
+    #[test]
+    fn an_accounts_transcript_is_found_in_its_own_folder() {
+        let dir = std::env::temp_dir().join(format!("ov-account-{}", std::process::id()));
+        let (home, account) = (dir.join("home"), dir.join("account"));
+        std::fs::create_dir_all(account.join("projects/w")).unwrap();
+        std::fs::create_dir_all(home.join(".claude/projects")).unwrap();
+        let mut m = meta("claude", LOCAL);
+        let file = account.join("projects/w").join(format!("{}.jsonl", m.id));
+        std::fs::write(&file, "{}\n").unwrap();
+
+        m.account = Some(account.to_string_lossy().into_owned());
+        assert_eq!(
+            find_transcript(&home, &m, &[]),
+            Some((m.id.clone(), file.to_string_lossy().into_owned()))
+        );
+        m.account = None;
+        assert_eq!(find_transcript(&home, &m, &[]), None, "not in ~/.claude");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn accounts_are_only_for_claude_and_codex_on_this_computer() {
+        let dir = std::env::temp_dir().join(format!("ov-account-only-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let launcher = Launcher {
+            exe: dir.join("never-started"),
+            path: None,
+        };
+        let here = Project {
+            id: "p".into(),
+            name: "w".into(),
+            machine: LOCAL.into(),
+            path: dir.to_string_lossy().into_owned(),
+        };
+        let remote = Project {
+            machine: "box".into(),
+            ..here.clone()
+        };
+        let account = Some(dir.as_path());
+        assert!(launcher.start(&dir, &here, TERMINAL, account).is_err());
+        assert!(launcher.start(&dir, &remote, "claude", account).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

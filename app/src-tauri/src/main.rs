@@ -171,6 +171,7 @@ struct Snapshot {
     /// Where each project stands, by project id, as the model last said.
     briefs: BTreeMap<String, ProjectBrief>,
     llm: LlmStatus,
+    accounts: Vec<Account>,
 }
 
 #[tauri::command(async)]
@@ -191,6 +192,7 @@ fn sessions(app: tauri::AppHandle) -> Result<Snapshot, String> {
             .map(|o| view(o, &summaries))
             .collect(),
         llm: llm_status(&app),
+        accounts: accounts(&app),
     })
 }
 
@@ -769,9 +771,79 @@ fn open_externally(target: &str) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn start(app: tauri::AppHandle, project_id: String, agent: String) -> Result<String, String> {
+fn start(
+    app: tauri::AppHandle,
+    project_id: String,
+    agent: String,
+    account: Option<String>,
+) -> Result<String, String> {
     let p = project(&app, &project_id)?;
-    Ok(launcher()?.start(&sessions_dir(&app)?, &p, &agent)?.id)
+    let folder = match account {
+        Some(id) => {
+            let a = accounts(&app)
+                .into_iter()
+                .find(|a| a.id == id && a.agent == agent)
+                .ok_or("no such account")?;
+            Some(account_folder(&app, &a.id)?)
+        }
+        None => None,
+    };
+    Ok(launcher()?
+        .start(&sessions_dir(&app)?, &p, &agent, folder.as_deref())?
+        .id)
+}
+
+/* ---------------- accounts: an agent's own config folder, so one agent can run as several logins ---------------- */
+/// One login for an agent. Overview keeps its folder and points the agent at it; it never reads what the agent keeps
+/// there (the login itself is the agent's).
+#[derive(Serialize, Deserialize, Clone)]
+struct Account {
+    id: String,
+    agent: String,
+    name: String,
+}
+fn accounts(app: &tauri::AppHandle) -> Vec<Account> {
+    load(app, "accounts.json")
+}
+fn account_folder(app: &tauri::AppHandle, id: &str) -> Result<PathBuf, String> {
+    if !owned::valid_id(id) {
+        return Err(format!("not an account id: {id}"));
+    }
+    let d = data_dir(app)?.join("accounts").join(id);
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    Ok(d)
+}
+
+/// Adds an account for Claude Code or Codex. Its agent asks to log in the first time a session starts with it.
+#[tauri::command(async)]
+fn account_add(app: tauri::AppHandle, agent: String, name: String) -> Result<Account, String> {
+    if agent != "claude" && agent != "codex" {
+        return Err("accounts are for Claude Code and Codex".into());
+    }
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("name the account".into());
+    }
+    let mut all = accounts(&app);
+    if all.iter().any(|a| a.agent == agent && a.name == name) {
+        return Err(format!("{name} already exists"));
+    }
+    let a = Account {
+        id: owned::new_id().map_err(|e| e.to_string())?,
+        agent,
+        name,
+    };
+    account_folder(&app, &a.id)?;
+    all.push(a.clone());
+    store(&app, "accounts.json", &all)?;
+    Ok(a)
+}
+
+/// Forgets an account. Its folder, and the login in it, stay on disk: removing a name never logs anyone out.
+#[tauri::command(async)]
+fn account_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let all: Vec<Account> = accounts(&app).into_iter().filter(|a| a.id != id).collect();
+    store(&app, "accounts.json", &all)
 }
 
 #[tauri::command(async)]
@@ -1200,6 +1272,8 @@ fn main() {
             agents,
             project_add,
             project_import_orca,
+            account_add,
+            account_remove,
             project_remove,
             project_reveal,
             open_url,

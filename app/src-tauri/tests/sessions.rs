@@ -66,7 +66,7 @@ fn a_session_starts_survives_its_client_ends_and_resumes() {
         machine: "local".into(),
         path: work.to_string_lossy().into_owned(),
     };
-    let m = launcher.start(&root, &project, "claude").unwrap();
+    let m = launcher.start(&root, &project, "claude", None).unwrap();
     let dir = root.join(&m.id);
     // start returns once the holder serves the session, so the page never sees a new session as ended
     assert!(
@@ -113,13 +113,13 @@ fn a_session_starts_survives_its_client_ends_and_resumes() {
     assert!(owned::list(&root, &home).is_empty());
 
     // a session ends from the list, with no terminal open on it
-    let m = launcher.start(&root, &project, "claude").unwrap();
+    let m = launcher.start(&root, &project, "claude", None).unwrap();
     assert!(owned::end(&root, &m.id).unwrap(), "the session did not end");
     assert!(!owned::list(&root, &home)[0].live);
     owned::forget(&root, &m.id).unwrap();
 
     // closing a running session's tab ends it and forgets it in one step
-    let m = launcher.start(&root, &project, "claude").unwrap();
+    let m = launcher.start(&root, &project, "claude", None).unwrap();
     assert!(owned::list(&root, &home)[0].live);
     owned::close(&root, &m.id).unwrap();
     assert!(owned::list(&root, &home).is_empty());
