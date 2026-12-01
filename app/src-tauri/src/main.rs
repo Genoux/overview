@@ -483,6 +483,33 @@ fn project_add(app: tauri::AppHandle, machine: String, path: String) -> Result<P
     Ok(p)
 }
 
+/// Adds every Orca repository on this computer that is not a project yet. Returns how many were added.
+#[tauri::command(async)]
+fn project_import_orca(app: tauri::AppHandle) -> Result<usize, String> {
+    let repos = overview_core::orca::repos(&home())?;
+    let mut all: Vec<Project> = load(&app, "projects.json");
+    let before = all.len();
+    for repo in repos {
+        if all
+            .iter()
+            .any(|p| p.machine == LOCAL && p.path == repo.path)
+        {
+            continue;
+        }
+        all.push(Project {
+            id: owned::new_id().map_err(|e| e.to_string())?,
+            name: repo.name,
+            machine: LOCAL.into(),
+            path: repo.path,
+        });
+    }
+    let added = all.len() - before;
+    if added > 0 {
+        store(&app, "projects.json", &all)?;
+    }
+    Ok(added)
+}
+
 /// Removes a project and forgets its ended sessions. Refused while one of its sessions runs.
 #[tauri::command(async)]
 fn project_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
@@ -1172,6 +1199,7 @@ fn main() {
             llm_test,
             agents,
             project_add,
+            project_import_orca,
             project_remove,
             project_reveal,
             open_url,
