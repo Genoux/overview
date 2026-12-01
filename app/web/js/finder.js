@@ -1,7 +1,7 @@
 // Ctrl+K searches everything (projects, sessions, actions) in Signal's palette. "Add project" browses folders on this
 // computer or a machine: typing filters the folders of the current one, Enter goes into the highlighted folder,
 // Backspace past a "/" goes back up, and "add project" (Ctrl+Enter) adds the folder you are in and opens a terminal there.
-import { live, meta, act, where } from './source.js';
+import { live, meta, act, where, refreshNow } from './source.js';
 import { agentIcon, agentName } from './agents.js';
 import { activate, registerSelect, selectTrigger } from './listbox.js';
 
@@ -54,6 +54,7 @@ function renderPalette() {
   const actions = [
     { label: 'Add project…', run: () => openAddProject() },
     { label: 'Add a machine…', run: () => hooks.addMachine() },
+    { label: 'Import projects from Orca', run: importOrca },
     { label: 'Add a task…', run: () => hooks.addTask() },
     { label: 'Overview', run: () => hooks.showOverview('brief') },
     { label: 'Tasks', run: () => hooks.showOverview('tasks') },
@@ -185,6 +186,13 @@ async function addHere() {
   // a new project opens on a terminal; one that already had a running session just opens
   const running = meta.sessions.some((s) => s.project === r.value.id && s.live);
   if (running) hooks.openProject(r.value.id); else await hooks.start(r.value.id, 'terminal');
+}
+
+async function importOrca() {
+  const r = await act('project_import_orca');
+  if (!r.ok) { hooks.toast(r.error); return; }
+  await refreshNow();
+  hooks.toast(r.value ? 'Imported ' + r.value + ' project' + (r.value === 1 ? '' : 's') + ' from Orca' : 'Every Orca project is already here');
 }
 
 /* ---------------- wiring ---------------- */
