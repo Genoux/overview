@@ -613,8 +613,13 @@ function aiSection() {
     setCard('Journey', '', setRow('Update automatically', 'When an agent finishes or needs you.',
       '<button type="button" role="switch" aria-checked="' + on + '" aria-label="Update the journey automatically" data-autoanalyze="1"><span class="sg-switch" aria-hidden="true"></span></button>'));
 }
+/** "v0.0.2" for a stable build; a dev build adds its channel and commit, so the two are never mistaken. */
+function buildLabel() {
+  if (!meta.version) return 'unknown';
+  return 'v' + meta.version + (meta.channel === 'stable' ? '' : ' · ' + [meta.channel || 'dev', meta.commit].filter(Boolean).join(' '));
+}
 function aboutSection() {
-  return setCard('', '', setRow('Version', '', '<span class="set-value">Overview ' + esc(meta.version || 'unknown') + '</span>') +
+  return setCard('', '', setRow('Version', '', '<span class="set-value">Overview ' + esc(buildLabel()) + '</span>') +
     setRow('Agents', '', '<span class="set-value">Claude Code, Codex, Gemini CLI, opencode</span>'));
 }
 function renderSettings() {
@@ -731,7 +736,7 @@ function rebuild() { resetLife(); G.S = clone(INITIAL); G.world = buildWorld(); 
 zval(); renderAll();
 if (live) {
   // real data: no demo; the tag says live; states update in place, and the world is rebuilt when sessions come or go
-  demoBtn.style.display = 'none'; const tag = document.querySelector('.tright .sg-tag'); if (tag) tag.textContent = 'v' + meta.version;
+  demoBtn.style.display = 'none'; const tag = document.querySelector('.tright .sg-tag'); if (tag) tag.textContent = buildLabel();
   const settingsIdle = () => !setEl.hidden && !(document.activeElement && setEl.contains(document.activeElement) && document.activeElement.matches('input'));
   watch(G, (s, prev) => { if (s) onStateChange(s, prev); renderAll(); if (settingsIdle()) renderSettings(); }, () => { rebuild(); if (settingsIdle()) renderSettings(); });
 } else setDemo(false);
