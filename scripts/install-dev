@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Builds this checkout as the dev channel and makes it the Overview this computer's launcher opens (Linux).
+# Stable AppImages in ~/Applications are left as they are; point the launcher back at one to return to stable.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ "$(uname -s)" = Linux ] || { echo "install-dev installs on Linux only" >&2; exit 1; }
+
+OVERVIEW_CHANNEL=dev OVERVIEW_COMMIT="$(git rev-parse --short HEAD)$(git diff --quiet HEAD || echo +)" scripts/build
+
+version=$(scripts/version)
+apps="$HOME/Applications"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+mkdir -p "$apps" "$data/applications" "$data/icons/hicolor/512x512/apps"
+install -m 755 dist/Overview_"${version}"_*.AppImage "$apps/Overview-dev.AppImage"
+install -m 644 app/src-tauri/icons/icon.png "$data/icons/hicolor/512x512/apps/overview.png"
+cat > "$data/applications/overview.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Overview
+Comment=Every coding-agent session, in one place
+Exec=$apps/Overview-dev.AppImage
+Icon=overview
+Categories=Development;
+StartupWMClass=overview-app
+Terminal=false
+EOF
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -f -t "$data/icons/hicolor" || true
+command -v update-desktop-database >/dev/null && update-desktop-database -q "$data/applications" || true
+echo "installed $apps/Overview-dev.AppImage (dev, ${version})"

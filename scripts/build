@@ -6,15 +6,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p dist
 version=$(scripts/version)
+# the owner's cargo may build outside the repo (target-dir in ~/.cargo/config.toml)
+bundle=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/bundle
 
 case "$(uname -s)" in
   Linux)
     (cd app/src-tauri && npx --yes @tauri-apps/cli@2.12.4 build --bundles appimage)
-    cp target/release/bundle/appimage/*.AppImage dist/
+    cp "$bundle"/appimage/*.AppImage dist/
     ;;
   Darwin)
     (cd app/src-tauri && npx --yes @tauri-apps/cli@2.12.4 build --bundles app)
-    ditto -c -k --keepParent target/release/bundle/macos/Overview.app "dist/Overview_${version}_$(uname -m).app.zip"
+    ditto -c -k --keepParent "$bundle"/macos/Overview.app "dist/Overview_${version}_$(uname -m).app.zip"
     ;;
   *) echo "no build for $(uname -s)" >&2; exit 1 ;;
 esac
