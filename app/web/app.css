@@ -29,7 +29,15 @@ body.view-project .resizer[data-resize="rail"], body:has(#settings:not([hidden])
   padding-inline: var(--sg-space-12);
   border-bottom: var(--sg-border-width-hairline) solid var(--sg-border-subtle);
 }
-.mark { display: flex; align-items: center; gap: var(--sg-space-8); font: var(--sg-type-control); }
+.mark { display: flex; align-items: baseline; gap: var(--sg-space-4); }
+/* centred on the lowercase letters rather than sitting on the baseline: it drops by half of what it exceeds the x-height
+   by (Instrument Sans x-height: 0.51em, measured) */
+.mark__glyph { width: var(--sg-space-14); height: var(--sg-space-14); position: relative; top: calc((var(--sg-space-14) - 0.51 * var(--sg-type-display-size)) / 2); }
+.wordmark { font: 600 var(--sg-type-display-size)/1 var(--sg-font-sans); letter-spacing: -0.035em; color: var(--sg-text-primary); }
+/* a dotless i with a square accent dot as wide as its stem; offsets measured on Instrument Sans 600 (ascent 0.97em,
+   i 0.73em tall, stem from 0.06em to 0.20em) */
+.wordmark__i { position: relative; }
+.wordmark__i::after { content: ''; position: absolute; left: 0.06em; top: 0.24em; width: 0.14em; height: 0.14em; background: var(--sg-accent-solid); }
 .tright { display: flex; justify-content: flex-end; align-items: center; gap: var(--sg-space-10); }
 .clock { font: var(--sg-type-control); font-variant-numeric: tabular-nums; color: var(--sg-text-subtle); white-space: nowrap; }
 

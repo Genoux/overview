@@ -13,9 +13,10 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<svg hidden aria-hidden="true"><symbol id="mark" viewBox="0 0 20 20"><path fill="currentColor" opacity=".6" d="M0 1h7v1h-7zM13 1h7v1h-7zM0 2h7v1h-7zM13 2h7v1h-7zM0 3h4v1h-4zM16 3h4v1h-4zM0 4h4v1h-4zM16 4h4v1h-4zM0 5h4v1h-4zM16 5h4v1h-4zM0 14h4v1h-4zM16 14h4v1h-4zM0 15h4v1h-4zM16 15h4v1h-4zM0 16h4v1h-4zM16 16h4v1h-4zM0 17h7v1h-7zM13 17h7v1h-7zM0 18h7v1h-7zM13 18h7v1h-7z"/><path fill="currentColor" opacity=".82" d="M0 0h7v1h-7zM13 0h7v1h-7zM0 13h4v1h-4zM16 13h4v1h-4zM4 16h3v1h-3zM13 16h3v1h-3z"/><path fill="currentColor" opacity=".4" d="M4 3h3v1h-3zM13 3h3v1h-3zM0 6h4v1h-4zM16 6h4v1h-4zM0 19h7v1h-7zM13 19h7v1h-7z"/><path fill="var(--sg-accent-solid)" d="M7 8h6v1h-6zM7 9h6v1h-6zM7 10h6v1h-6zM7 11h6v1h-6zM7 7h6v1h-6zM7 12h6v1h-6z"/><path fill="currentColor" opacity=".3" d="M7 7h6v1h-6z"/><path fill="var(--sg-surface-base)" opacity=".3" d="M7 12h6v1h-6z"/></symbol><symbol id="mark-sm" viewBox="0 0 14 14"><path fill="currentColor" opacity=".6" d="M0 1h5v1h-5zM9 1h5v1h-5zM0 2h3v1h-3zM11 2h3v1h-3zM0 3h3v1h-3zM11 3h3v1h-3zM0 10h3v1h-3zM11 10h3v1h-3zM0 11h3v1h-3zM11 11h3v1h-3zM0 12h5v1h-5zM9 12h5v1h-5z"/><path fill="currentColor" opacity=".82" d="M0 0h5v1h-5zM9 0h5v1h-5zM0 9h3v1h-3zM11 9h3v1h-3zM3 11h2v1h-2zM9 11h2v1h-2z"/><path fill="currentColor" opacity=".4" d="M3 2h2v1h-2zM9 2h2v1h-2zM0 4h3v1h-3zM11 4h3v1h-3zM0 13h5v1h-5zM9 13h5v1h-5z"/><path fill="var(--sg-accent-solid)" d="M5 6h4v1h-4zM5 7h4v1h-4zM5 5h4v1h-4zM5 8h4v1h-4z"/><path fill="currentColor" opacity=".3" d="M5 5h4v1h-4z"/><path fill="var(--sg-surface-base)" opacity=".3" d="M5 8h4v1h-4z"/></symbol></svg>
 <div class="app">
   <header class="title">
-    <div class="mark"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11 3.5 6 6 1 3.5Z" fill="none" stroke="currentColor"/><path d="M1 6.5 6 9 11 6.5" fill="none" stroke="var(--sg-text-disabled)"/></svg>overview</div>
+    <div class="mark"><svg class="mark__glyph" viewBox="0 0 14 14" aria-hidden="true"><use href="#mark-sm"/></svg><span class="wordmark" role="img" aria-label="overview">overv<span class="wordmark__i">ı</span>ew</span></div>
     <button class="sg-btn search" id="search-btn" type="button" title="Search projects, sessions and actions (Ctrl+K)" aria-keyshortcuts="Control+K"><kbd>Ctrl K</kbd><span>search or jump to…</span></button>
     <div class="tright"><span class="clock" id="clock"></span><span class="sg-tag">sample data</span><button class="sg-btn sg-btn--ghost" id="demo" type="button" aria-pressed="true">live demo <span class="sg-switch" aria-hidden="true"></span></button><button class="sg-btn sg-btn--ghost sg-btn--icon" id="settings-btn" type="button" aria-label="Settings" title="Settings"><svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 3.5h8M2 8.5h8" stroke="currentColor" stroke-width="1.2"/><circle cx="4.5" cy="3.5" r="1.4" fill="var(--sg-surface-base)" stroke="currentColor" stroke-width="1.2"/><circle cx="7.5" cy="8.5" r="1.4" fill="var(--sg-surface-base)" stroke="currentColor" stroke-width="1.2"/></svg></button></div>
   </header>
@@ -58,7 +59,7 @@
 
   <section class="first" id="first" hidden>
     <div class="first__box">
-      <svg class="first__logo" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11 3.5 6 6 1 3.5Z" fill="none" stroke="currentColor" stroke-width=".6" stroke-linejoin="round"/><path d="M1 6.5 6 9 11 6.5" fill="none" stroke="currentColor" stroke-width=".6" stroke-linejoin="round" opacity=".45"/></svg>
+      <svg class="first__logo" viewBox="-4 -4 28 28" aria-hidden="true"><use href="#mark" width="20" height="20"/></svg>
       <h1>Overview</h1>
       <p>Run your coding agents in one place. Overview keeps them running and tells you when one needs you.</p>
       <div class="first__cta"><button class="sg-btn sg-btn--primary first__main" type="button" data-first="project">Open a project</button><button class="sg-btn sg-btn--ghost" type="button" data-first="machine">Add a machine</button></div>
