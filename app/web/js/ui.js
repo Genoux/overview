@@ -565,6 +565,14 @@ const SET_ICON = {
   about: '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M6 5.5v3M6 3.6v.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>',
 };
 const SET_SECTIONS = { machines: 'Machines', accounts: 'Accounts', ai: 'AI', about: 'About' };
+const SET_GROUPS = [['workspace', ['machines', 'accounts']], ['summaries', ['ai']], ['app', ['about']]];
+const SET_LEAD = {
+  machines: 'Reached over ssh. Nothing is installed on them.',
+  accounts: 'Run Claude Code or Codex as another login. Each account keeps its own login, which the agent asks for the first time it starts as it; removing an account keeps that login on disk.',
+  ai: 'Summarizes projects and writes their journey.',
+  about: '',
+};
+const BACK = '<svg class="sg-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M10 6H2.5M5.5 3 2.5 6l3 3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 let setSection = 'machines';
 /** A status word beside its glyph, in its colour: run, wait, done or err. */
 const said = (tone, word) => '<span class="said sg-tone-' + tone + '">' + stateIcon(tone, { label: false }) + word + '</span>';
@@ -582,14 +590,14 @@ function machinesSection() {
       '<span class="sg-row__meta">' + sub + (failed ? ' · ' + esc(m.error) : '') + '</span>' +
       '<div class="sg-row__actions">' + (m.status === 'connected' && !m.sessions ? '<button class="sg-btn sg-btn--primary" type="button" data-maddproject="' + esc(m.alias) + '">add project</button>' : '') + '<button class="sg-btn" type="button" data-mrename="' + esc(m.alias) + '">' + (renaming === m.alias ? 'save' : 'rename') + '</button><button class="sg-btn" type="button" data-mremove="' + esc(m.alias) + '">remove</button></div></div>';
   }
-  return setCard('Machines', 'Reached over ssh. Nothing is installed on them.',
+  return setCard('', '',
     '<div class="mlist">' + rows + '</div><footer class="set-card__foot"><button class="sg-btn" type="button" data-madd="1">Add a machine</button></footer>');
 }
 function accountsSection() {
   const list = meta.accounts || [];
   const rows = list.map((a) => '<div class="sg-row">' + agentIcon(a.agent) + '<span class="sg-row__title">' + esc(a.name) + '</span><span class="sg-row__meta">' + esc(agentName(a.agent)) + '</span>' +
     '<div class="sg-row__actions"><button class="sg-btn" type="button" data-accremove="' + esc(a.id) + '">remove</button></div></div>').join('');
-  return setCard('Accounts', 'Run Claude Code or Codex as another login. Each account keeps its own login, which the agent asks for the first time it starts as it; removing an account keeps that login on disk.',
+  return setCard('', '',
     '<div class="mlist">' + (rows || '<div class="sg-empty">No accounts: agents run as your usual login.</div>') + '</div>' +
     '<form class="set-card__foot" data-accform="1"><input class="sg-input" name="name" placeholder="work" aria-label="Account name" maxlength="30" required>' +
     '<button class="sg-btn" type="submit" name="agent" value="claude">add for Claude Code</button><button class="sg-btn" type="submit" name="agent" value="codex">add for Codex</button></form>');
@@ -609,7 +617,7 @@ function aiSection() {
       setRow('OpenRouter API key', 'Stored in your keychain.', '<input class="sg-input" name="key" type="password" autocomplete="off" placeholder="sk-or-…" required aria-label="OpenRouter API key">') +
       '<footer class="set-card__foot"><span class="llm-note" id="llm-note"></span>' + (l.has_key ? '<button class="sg-btn" type="button" data-llmkey="0">cancel</button>' : '') + '<button class="sg-btn sg-btn--primary" type="submit">connect</button></footer>';
   const on = autoAnalyze();
-  return setCard('Model', 'Summarizes projects and writes their journey.', connection, 'form', ' data-llm="1"') +
+  return setCard('Model', '', connection, 'form', ' data-llm="1"') +
     setCard('Journey', '', setRow('Update automatically', 'When an agent finishes or needs you.',
       '<button type="button" role="switch" aria-checked="' + on + '" aria-label="Update the journey automatically" data-autoanalyze="1"><span class="sg-switch" aria-hidden="true"></span></button>'));
 }
@@ -619,9 +627,10 @@ function aboutSection() {
 }
 function renderSettings() {
   const body = { machines: machinesSection, accounts: accountsSection, ai: aiSection, about: aboutSection }[setSection]();
-  let h = '<div class="set-page"><nav class="sg-nav set-nav" aria-labelledby="set-title"><h2 class="sg-section-head" id="set-title"><span>settings</span><span class="sg-section-head__count">' + Object.keys(SET_SECTIONS).length + '</span></h2>' +
-    Object.entries(SET_SECTIONS).map(([key, label]) => '<button type="button" class="sg-nav__item" data-setnav="' + key + '"' + (key === setSection ? ' aria-current="page"' : '') + '>' + SET_ICON[key] + '<span class="sg-nav__label">' + label + '</span></button>').join('') +
-    '</nav><div class="set-main"><header class="set-h"><h2>' + SET_SECTIONS[setSection] + '</h2><button class="sg-tag sg-tag--button" type="button" data-sclose="1" aria-label="Close settings">Esc</button></header>' + body + '</div></div>';
+  const item = (key) => '<button type="button" class="sg-nav__item" data-setnav="' + key + '"' + (key === setSection ? ' aria-current="page"' : '') + '>' + SET_ICON[key] + '<span class="sg-nav__label">' + SET_SECTIONS[key] + '</span></button>';
+  let h = '<div class="set-page"><aside class="set-aside"><button class="sg-btn sg-btn--ghost set-back" type="button" data-sclose="1" aria-label="Back to the app (Esc)">' + BACK + '<span>back</span><kbd>Esc</kbd></button>' +
+    '<nav class="sg-nav sg-nav__group set-nav" aria-label="Settings">' + SET_GROUPS.map(([group, keys]) => '<h2 class="sg-section-head">' + group + '</h2>' + keys.map(item).join('')).join('') + '</nav></aside>' +
+    '<div class="set-main"><header class="set-h"><h2>' + SET_SECTIONS[setSection] + '</h2>' + (SET_LEAD[setSection] ? '<p class="sg-lead">' + SET_LEAD[setSection] + '</p>' : '') + '</header>' + body + '</div></div>';
   if (addOpen) {
     const hosts = sshHosts || [];
     h += '<div class="sg-backdrop" data-dclose="1"></div><div class="sg-dialog sg-dialog--center" role="dialog" aria-label="Add a machine"><header class="set-h"><h3>Add a machine</h3><button class="sg-tag sg-tag--button" type="button" data-dclose="1" aria-label="Close">Esc</button></header>' +
