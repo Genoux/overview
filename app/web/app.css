@@ -138,10 +138,14 @@ body.view-project .resizer[data-resize="rail"], body:has(#settings:not([hidden])
 
 /* settings: a quiet page over the app (title and status bars stay) */
 .settings { position: fixed; z-index: var(--sg-z-sticky); top: var(--sg-size-title-bar); bottom: var(--sg-size-status-bar); left: 0; right: 0; overflow-y: auto; background: var(--sg-surface-base); }
-/* settings: sections on the left, one at a time on the right, each in cards of rows (label and why | control) */
+/* settings: a floating aside (back, then the sections in groups) and one section at a time on the right, each in cards
+   of rows (label and why | control) */
 .set-page { display: grid; grid-template-columns: var(--sg-overview-layout-settings-nav-w) minmax(0, var(--sg-overview-layout-settings-main-w)); justify-content: center; gap: var(--sg-space-32); min-height: 100%; padding: var(--sg-space-32) var(--sg-space-24) var(--sg-space-48); }
-.set-nav { position: sticky; top: 0; align-self: start; }
-.set-nav > .sg-section-head { margin: 0 0 var(--sg-space-12) var(--sg-space-10); }
+.set-aside { position: sticky; top: 0; align-self: start; display: grid; gap: var(--sg-space-12); }
+.set-back { justify-self: start; }
+.set-nav { padding: var(--sg-space-6); }
+.set-nav > .sg-section-head { margin: var(--sg-space-14) var(--sg-space-8) var(--sg-space-4); }
+.set-nav > .sg-section-head:first-child { margin-top: var(--sg-space-6); }
 .set-main { display: grid; align-content: start; gap: var(--sg-space-20); min-width: 0; }
 .set-card__head { padding: var(--sg-space-16) var(--sg-space-20) var(--sg-space-14); border-bottom: var(--sg-border-width-hairline) solid var(--sg-border-subtle); }
 .set-card__head h3 { margin: 0; font: var(--sg-type-title); color: var(--sg-text-primary); }
@@ -156,8 +160,10 @@ body.view-project .resizer[data-resize="rail"], body:has(#settings:not([hidden])
 .set-row__control { display: flex; align-items: center; justify-content: flex-end; gap: var(--sg-space-8); min-width: 0; font: var(--sg-type-body-small); color: var(--sg-text-secondary); text-align: right; }
 .set-row__control .sg-input { width: 100%; }
 .set-value { color: var(--sg-text-secondary); }
-@media (max-width: 860px) { .set-page { grid-template-columns: minmax(0, 1fr); } .set-nav { position: static; } .set-row { grid-template-columns: minmax(0, 1fr); } .set-row__control { justify-content: flex-start; } }
+@media (max-width: 860px) { .set-page { grid-template-columns: minmax(0, 1fr); } .set-aside { position: static; } .set-row { grid-template-columns: minmax(0, 1fr); } .set-row__control { justify-content: flex-start; } }
 .set-h { display: flex; align-items: center; justify-content: space-between; gap: var(--sg-space-12); }
+.set-main > .set-h { display: grid; justify-content: stretch; gap: var(--sg-space-4); }
+.set-main > .set-h .sg-lead { margin: 0; max-width: 64ch; }
 .set-h h2 { margin: 0; font-size: var(--sg-type-display-size); font-weight: var(--sg-type-display-weight); }
 .set-h h3 { margin: 0; font-size: var(--sg-type-headline-size); font-weight: var(--sg-type-headline-weight); }
 .mlist { display: grid; gap: var(--sg-space-2); padding: var(--sg-space-8) var(--sg-space-12); }
