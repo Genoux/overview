@@ -23,6 +23,16 @@ use tauri::ipc::Channel;
 use tauri::Manager;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// `stable` for the release workflow's builds, `dev` for every other build.
+const CHANNEL: &str = match option_env!("OVERVIEW_CHANNEL") {
+    Some(channel) => channel,
+    None => "dev",
+};
+/// The commit a dev build was made from (`+` when the checkout had changes), empty when not given.
+const COMMIT: &str = match option_env!("OVERVIEW_COMMIT") {
+    Some(commit) => commit,
+    None => "",
+};
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -159,6 +169,8 @@ fn view(o: Owned, summaries: &BTreeMap<String, Cached>) -> View {
 #[derive(Serialize)]
 struct Snapshot {
     version: &'static str,
+    channel: &'static str,
+    commit: &'static str,
     /// This computer's short name.
     host: String,
     home: String,
@@ -180,6 +192,8 @@ fn sessions(app: tauri::AppHandle) -> Result<Snapshot, String> {
     let summaries = cache(&app).lock().unwrap().clone();
     Ok(Snapshot {
         version: VERSION,
+        channel: CHANNEL,
+        commit: COMMIT,
         home: home().to_string_lossy().into_owned(),
         host: hostname(),
         projects: load(&app, "projects.json"),

@@ -11,7 +11,7 @@ const clip = (t, n) => { t = plain(t); return t.length > n ? t.slice(0, n - 1) +
 let HOME = '';
 export const where = (cwd) => (HOME && cwd && cwd.startsWith(HOME) ? '~' + cwd.slice(HOME.length) : cwd || '');
 /** The latest snapshot as the app sent it: projects, sessions (terminals included), machines, tasks, llm. */
-export const meta = { version: '', host: '', machines: [], projects: [], sessions: [], tasks: [], journey: [], briefs: {}, llm: null };
+export const meta = { version: '', channel: '', commit: '', host: '', machines: [], projects: [], sessions: [], tasks: [], journey: [], briefs: {}, llm: null };
 
 /** The map's name for a project: its folder name, with the machine when two projects share a name. */
 function plotNames(projects) {
@@ -55,7 +55,7 @@ function mapAll(snap) {
 
 function setMeta(snap) {
   HOME = snap.home || '';
-  Object.assign(meta, { version: snap.version || '', host: snap.host || '', machines: snap.machines || [], projects: snap.projects || [], sessions: snap.sessions || [], tasks: snap.tasks || [], journey: snap.journey || [], briefs: snap.briefs || {}, llm: snap.llm || null, accounts: snap.accounts || [] });
+  Object.assign(meta, { version: snap.version || '', channel: snap.channel || '', commit: snap.commit || '', host: snap.host || '', machines: snap.machines || [], projects: snap.projects || [], sessions: snap.sessions || [], tasks: snap.tasks || [], journey: snap.journey || [], briefs: snap.briefs || {}, llm: snap.llm || null, accounts: snap.accounts || [] });
 }
 
 // replaces the sample data in place (the map's modules read these arrays)
