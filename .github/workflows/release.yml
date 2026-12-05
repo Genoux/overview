@@ -2,8 +2,7 @@
 # and this verifies, checks, builds and drafts a release. Publishing the draft
 # is the owner's decision.
 #
-# Targets are the owner's own machines: macOS (Apple silicon) and Linux on a
-# Wayland compositor. The Linux build ships one AppImage, which runs on any
+# Linux on a Wayland compositor only, for now: one AppImage, which runs on any
 # distro; the Ubuntu runner is only the machine that builds it.
 name: Release
 
@@ -18,7 +17,9 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        # macOS is off until Linux is stable; scripts/build still makes the .app,
+        # so turning it back on is adding macos-latest here.
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

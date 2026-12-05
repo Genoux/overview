@@ -60,8 +60,8 @@ Both folders are private GitHub repos on the owner's personal account. Never use
 ## Checks and releases
 
 - `scripts/check`: `cargo fmt --check`, `clippy -D warnings`, `cargo test` for the workspace. The prototypes' `npm test` runs are not part of it (history, not shipped).
-- Targets are the owner's machines only: macOS (Apple silicon) and Linux on a Wayland compositor. No distro packages (.deb, .rpm): Linux ships one AppImage, which runs on any distro. Ubuntu appears only as the GitHub runner that builds it.
-- `scripts/build`: Linux gives the AppImage through the Tauri CLI (pinned `@tauri-apps/cli` version, run with npx); macOS gives a zipped, unsigned `.app`. The Release workflow builds both (macOS and Ubuntu runners) and attaches them to one draft release.
+- Targets are the owner's machines only: Linux on a Wayland compositor, and later macOS (Apple silicon). 2026-12-05: macOS is archived until Linux is stable; its code paths stay, but no release builds it. No distro packages (.deb, .rpm): Linux ships one AppImage, which runs on any distro. Ubuntu appears only as the GitHub runner that builds it.
+- `scripts/build`: Linux gives the AppImage through the Tauri CLI (pinned `@tauri-apps/cli` version, run with npx); macOS gives a zipped, unsigned `.app`. The Release workflow builds the AppImage on an Ubuntu runner and attaches it to a draft release; adding `macos-latest` back to its matrix brings the `.app` back.
 - CI and Release install WebKitGTK on the Linux runner before compiling, because Tauri links against them.
 
 ## Known gaps (experiment)
