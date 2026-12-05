@@ -2,7 +2,7 @@
 resolver = "2"
 members = ["app/core", "app/src-tauri"]
 
-# The one version for the app (R4.2); tauri.conf.json takes it from here.
+# The one version for the app; tauri.conf.json takes it from here.
 [workspace.package]
 version = "0.0.2-alpha.5"
 edition = "2021"

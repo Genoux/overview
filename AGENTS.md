@@ -53,7 +53,7 @@ Both folders are private GitHub repos on the owner's personal account. Never use
 ## Stack
 
 - Rust + Tauri 2 (`app/`), plain HTML/JS front end (`app/web/`, no build step). Why: one small native binary per OS that can run agents in terminals it owns and read their transcripts, without a server.
-- One Cargo workspace at the root (`Cargo.toml`): members `app/core` and `app/src-tauri`, one `Cargo.lock`, one `target/`. The version lives only in `[workspace.package]`; `tauri.conf.json` has no version, so Tauri takes the crate's (R4.2).
+- One Cargo workspace at the root (`Cargo.toml`): members `app/core` and `app/src-tauri`, one `Cargo.lock`, one `target/`. The version lives only in `[workspace.package]`; `tauri.conf.json` has no version, so Tauri takes the crate's.
 - Toolchain pinned in `rust-toolchain.toml`.
 
 ## Checks and releases
@@ -71,4 +71,3 @@ Both folders are private GitHub repos on the owner's personal account. Never use
 - Measured 2026-11-20 on `workstation`: Claude Code 2.x runs in the holder (its folder-trust prompt shows and redraws at the client's width); ending it from the app records exit 129 (hangup).
 - An agent without a transcript (an ssh session, whose transcript stays on that machine, or a Claude Code that inherited `CLAUDE_CODE_CHILD_SESSION` and saved none: measured 2026-11-20) is summarized from its terminal screen once the screen has stood still for 45 s: the open terminal's copy (`hold::Mirror`), or a brief connection (`hold::peek`) when no terminal shows it. Only the visible screen is read, not what scrolled away. A dropped ssh connection ends the session. Programs Overview starts never inherit the Claude Code session the app was started from (`procs::from_a_claude_session`). The earlier scanner of every session on every machine is gone from this branch.
 
-Every agent follows the shared rules in `.toolkit/RULES.md` (managed by jb-toolkit); deliberate exceptions are in `.jb-exceptions`.

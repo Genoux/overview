@@ -1,4 +1,4 @@
-# Created by jb-toolkit; owned by the project. Tag-driven (R4.3): push vX.Y.Z
+# Tag-driven: push vX.Y.Z
 # and this verifies, checks, builds and drafts a release. Publishing the draft
 # is the owner's decision.
 #
@@ -28,7 +28,7 @@ jobs:
       - name: Version matches the tag
         run: |
           expected="${GITHUB_REF_NAME#v}"
-          found=$(.toolkit/version)
+          found=$(scripts/version)
           if [ "$found" != "$expected" ]; then
             echo "manifest says $found, tag says $expected" >&2
             exit 1

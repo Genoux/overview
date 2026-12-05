@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds the release files into dist/ (R5), for the owner's machines: on Linux
+# Builds the release files into dist/, for the owner's machines: on Linux
 # one AppImage (any distro, Wayland included), on macOS the zipped .app.
 # The release workflow runs it on both.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p dist
-version=$(.toolkit/version)
+version=$(scripts/version)
 
 case "$(uname -s)" in
   Linux)
